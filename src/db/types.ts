@@ -59,6 +59,8 @@ export interface ChecklistItem {
   tripId: ID;
   text: string;
   done: boolean;
+  /** 使用者自訂群組；null／未提供＝未分組。舊資料與舊備份都沒有這個欄位 */
+  group?: string | null;
   /** 手動排序，數值小的在前 */
   order: number;
   createdAt: ISODateTime;

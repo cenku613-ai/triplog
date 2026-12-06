@@ -324,10 +324,13 @@ await check('勾選清單拒絕空白文字', async () => {
 });
 
 let checkIds = [];
-await check('triplog_add_check_items 批次寫入、去空白並自動排 order', async () => {
+await check('triplog_add_check_items 批次寫入、去空白、分組並自動排 order', async () => {
   const r = await client.call('triplog_add_check_items', {
     tripId,
-    items: [{ text: '  確認護照  ' }, { text: '整理行李', done: true }],
+    items: [
+      { text: '  確認護照  ', group: ' 證件 ' },
+      { text: '整理行李', done: true, group: '行李' },
+    ],
   });
   assert.ok(!r.isError, String(r.data));
   assert.equal(r.data.created.length, 2);
@@ -335,7 +338,9 @@ await check('triplog_add_check_items 批次寫入、去空白並自動排 order'
   assert.ok(checkIds.every((id) => id.startsWith('check_')), `id 前綴不對：${checkIds}`);
   assert.equal(r.data.created[0].text, '確認護照');
   assert.equal(r.data.created[0].done, false);
+  assert.equal(r.data.created[0].group, '證件');
   assert.equal(r.data.created[1].done, true);
+  assert.equal(r.data.created[1].group, '行李');
   assert.equal(r.data.created[0].order + 10, r.data.created[1].order, '同一批沒有往後排');
   const detail = await http(`/api/trips/${tripId}`);
   assert.deepEqual(detail.json.checkItems.map((c) => c.id), checkIds, 'get_trip 的勾選清單排序不對');
@@ -343,19 +348,21 @@ await check('triplog_add_check_items 批次寫入、去空白並自動排 order'
   assert.equal(list.data.trips.find((t) => t.id === tripId).checkItems, 2);
 });
 
-await check('triplog_update_check_item 只改指定欄位並保留 createdAt', async () => {
+await check('triplog_update_check_item 只改指定欄位、可換群組並保留 createdAt', async () => {
   const before = (await http(`/api/trips/${tripId}`)).json.checkItems.find((c) => c.id === checkIds[0]);
   const r = await client.call('triplog_update_check_item', {
     checkItemId: checkIds[0],
-    patch: { text: '確認護照與機票', done: true, order: 25 },
+    patch: { text: '確認護照與機票', done: true, group: '行李', order: 25 },
   });
   assert.ok(!r.isError, String(r.data));
   assert.equal(r.data.checkItem.text, '確認護照與機票');
   assert.equal(r.data.checkItem.done, true);
+  assert.equal(r.data.checkItem.group, '行李');
   assert.equal(r.data.checkItem.order, 25);
   assert.equal(r.data.checkItem.createdAt, before.createdAt, 'createdAt 不該被改掉');
   const after = (await http(`/api/trips/${tripId}`)).json.checkItems.find((c) => c.id === checkIds[0]);
   assert.equal(after.text, '確認護照與機票');
+  assert.equal(after.group, '行李');
 });
 
 await check('triplog_move_check_item 與鄰居交換 order，邊界不重複寫入', async () => {

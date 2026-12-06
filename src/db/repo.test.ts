@@ -22,6 +22,7 @@ import {
   nextOrder,
   parseBackup,
   removePhotos,
+  setCheckGroupName,
   setRate,
   lookupRate,
   updateCheckItem,
@@ -338,6 +339,47 @@ describe('勾選清單', () => {
     expect((await listCheckItems(tripId)).map((r) => r.id)).toEqual([c, a, b]);
   });
 
+  it('清單群組會正規化，上移下移只和同群組鄰居交換', async () => {
+    const tripId = await createTrip(tripSeed);
+    const a = await createCheckItem(tripId, 'A', '  行李  ');
+    const b = await createCheckItem(tripId, 'B', '行李');
+    const c = await createCheckItem(tripId, 'C', '票券');
+    const d = await createCheckItem(tripId, 'D');
+
+    expect((await listCheckItems(tripId)).map((r) => [r.id, r.group])).toEqual([
+      [a, '行李'],
+      [b, '行李'],
+      [c, '票券'],
+      [d, null],
+    ]);
+
+    await moveCheckItem(a, 1);
+    expect((await listCheckItems(tripId)).map((r) => r.id)).toEqual([b, a, c, d]);
+    // C 是「票券」的唯一一筆；上方雖有別組的 A，也不該跨組交換
+    await moveCheckItem(c, -1);
+    expect((await listCheckItems(tripId)).map((r) => r.id)).toEqual([b, a, c, d]);
+
+    await updateCheckItem(b, { group: '票券' });
+    expect(await db.checkItems.get(b)).toMatchObject({ group: '票券', text: 'B' });
+    await updateCheckItem(b, { group: '  ' });
+    expect((await db.checkItems.get(b))?.group).toBeNull();
+  });
+
+  it('群組改名會合併同名群組，移除群組只把事項移到未分組', async () => {
+    const tripId = await createTrip(tripSeed);
+    await createCheckItem(tripId, 'A', '行李');
+    await createCheckItem(tripId, 'B', '行李');
+    await createCheckItem(tripId, 'C', '票券');
+
+    expect(await setCheckGroupName(tripId, '行李', '隨身')).toBe(2);
+    expect((await listCheckItems(tripId)).map((r) => r.group)).toEqual(['隨身', '隨身', '票券']);
+    expect(await setCheckGroupName(tripId, '隨身', '票券')).toBe(2);
+    expect((await listCheckItems(tripId)).map((r) => r.group)).toEqual(['票券', '票券', '票券']);
+    expect(await setCheckGroupName(tripId, '票券', null)).toBe(3);
+    expect((await listCheckItems(tripId)).map((r) => r.group)).toEqual([null, null, null]);
+    expect(await setCheckGroupName(tripId, '不存在', '新名字')).toBe(0);
+  });
+
   it('刪單筆清單會留下 checkItems 記號', async () => {
     const tripId = await createTrip(tripSeed);
     const id = await createCheckItem(tripId, '帶充電器');
@@ -349,16 +391,17 @@ describe('勾選清單', () => {
 
   it('備份帶得出清單，取代與合併還原都不會重複插入', async () => {
     const tripId = await createTrip(tripSeed);
-    await createCheckItem(tripId, '預訂飯店');
+    await createCheckItem(tripId, '預訂飯店', '住宿');
     await updateCheckItem((await listCheckItems(tripId))[0].id, { done: true });
     const dump = await exportBackup();
     expect(dump.checkItems).toHaveLength(1);
-    expect(dump.checkItems?.[0].done).toBe(true);
+    expect(dump.checkItems?.[0]).toMatchObject({ done: true, group: '住宿' });
 
     await clearAll();
     const replaced = await importBackup(dump, 'replace');
     expect(replaced.checkItems).toBe(1);
     expect(await listCheckItems(tripId)).toHaveLength(1);
+    expect((await listCheckItems(tripId))[0].group).toBe('住宿');
 
     await importBackup(dump, 'merge');
     await importBackup(dump, 'merge');

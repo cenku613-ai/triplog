@@ -73,9 +73,9 @@ npm run mcp:build          # 打包成單一檔 mcp/dist/index.mjs（不入版�
 | `triplog_create_trip` | 建立旅行（名稱、日期區間、主幣別、預算、同行者） |
 | `triplog_add_items` | 批次加行程項，同一天會自動往後排 order |
 | `triplog_update_item` | 改行程項，只蓋有送的欄位 |
-| `triplog_add_check_items` | 批次加勾選事項，文字會去空白，不給 order 就排最後 |
-| `triplog_update_check_item` | 改勾選事項的文字、完成狀態或 order |
-| `triplog_move_check_item` | 把勾選事項往上或往下移一格，與鄰居交換 order |
+| `triplog_add_check_items` | 批次加勾選事項，文字會去空白；可用 `group` 分組，不給 order 就排最後 |
+| `triplog_update_check_item` | 改勾選事項的文字、完成狀態、群組或 order |
+| `triplog_move_check_item` | 把勾選事項在同一個群組內往上或往下移一格，與鄰居交換 order |
 | `triplog_delete_check_item` | 刪單筆勾選事項，並以 tombstone 同步到其他裝置 |
 | `triplog_add_expenses` | 批次記支出，外幣要自己給匯率 |
 | `triplog_update_expense` | 改支出，含事後補匯率重算 |
@@ -91,6 +91,8 @@ npm run mcp:build          # 打包成單一檔 mcp/dist/index.mjs（不入版�
 **匯率一定要使用者確認。** 外幣支出沒給 `rateToBase` 時會報錯，並把後端記過的上一筆匯率一起告訴你，讓 agent 拿去問人而不是自己猜。主幣別一律 1。
 
 **分類可以給三種寫法。** 分類 id、內建 key（`food`／`transport`／`stay`／`ticket`／`shopping`／`fun`／`misc`），或一個全新的名字。全新的名字會自動建一張自訂分類並在同一次同步送回，回傳裡會同時給 `category`（id）與 `categoryLabel`（名稱），agent 才看得出最後記到哪。
+
+**勾選清單可以分組。** `triplog_add_check_items` 與 `triplog_update_check_item` 收一個選填的 `group`（例如「行李」「票券」）；省略或空字串＝未分組。群組只是事項上的字串，沒有另一張表：改名到既有名稱就會合併，移動只在同一個群組內交換。app 端會照群組顯示進度，也能收合。
 
 ## 6. 寫進去之後，使用者的裝置要看得到
 

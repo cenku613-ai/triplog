@@ -15,6 +15,7 @@ import { currencyDef, rateKey, rememberCurrency, roundTo } from './currency';
 import { t } from '../i18n';
 import { blobToDataUrl, dataUrlToBlob, type Raster } from '../lib/images';
 import { suppressDeleted, tombstone } from '../lib/merge-core';
+import { normalizeCheckGroup } from '../lib/checklist';
 import type { ISODate } from './types';
 
 /* ------------------------------------------------------------- 刪除記號 */
@@ -226,7 +227,11 @@ export async function listCheckItems(tripId: string): Promise<ChecklistItem[]> {
   );
 }
 
-export async function createCheckItem(tripId: string, text: string): Promise<string> {
+export async function createCheckItem(
+  tripId: string,
+  text: string,
+  group: unknown = null,
+): Promise<string> {
   const rows = await listCheckItems(tripId);
   const id = newId('check');
   const ts = now();
@@ -235,6 +240,7 @@ export async function createCheckItem(tripId: string, text: string): Promise<str
     tripId,
     text: checkText(text),
     done: false,
+    group: normalizeCheckGroup(group),
     order: rows.reduce((max, row) => Math.max(max, row.order), 0) + 10,
     createdAt: ts,
     updatedAt: ts,
@@ -242,11 +248,12 @@ export async function createCheckItem(tripId: string, text: string): Promise<str
   return id;
 }
 
-export type CheckItemPatch = Partial<Pick<ChecklistItem, 'text' | 'done' | 'order'>>;
+export type CheckItemPatch = Partial<Pick<ChecklistItem, 'text' | 'done' | 'group' | 'order'>>;
 
 export async function updateCheckItem(id: string, patch: CheckItemPatch): Promise<void> {
   const clean: CheckItemPatch = { ...patch };
   if (patch.text !== undefined) clean.text = checkText(patch.text);
+  if (patch.group !== undefined) clean.group = normalizeCheckGroup(patch.group);
   await db.checkItems.update(id, { ...clean, updatedAt: now() });
 }
 
@@ -260,7 +267,11 @@ export async function deleteCheckItem(id: string): Promise<void> {
 export async function moveCheckItem(id: string, direction: -1 | 1): Promise<void> {
   const item = await db.checkItems.get(id);
   if (!item) return;
-  const siblings = await listCheckItems(item.tripId);
+  const group = normalizeCheckGroup(item.group);
+  // 上移／下移只在同一個群組內交換：跨到別組會讓使用者眼前那一列忽然換到另一個標題下
+  const siblings = (await listCheckItems(item.tripId)).filter(
+    (row) => normalizeCheckGroup(row.group) === group,
+  );
   const idx = siblings.findIndex((row) => row.id === id);
   const swapWith = siblings[idx + direction];
   if (!swapWith) return;
@@ -269,6 +280,29 @@ export async function moveCheckItem(id: string, direction: -1 | 1): Promise<void
     { ...item, order: swapWith.order, updatedAt: ts },
     { ...swapWith, order: item.order, updatedAt: ts },
   ]);
+}
+
+/**
+ * 把整個群組改名或移到未分組。群組只是事項上的字串，沒有另一張表要維護；
+ * 改名到既有群組時會自然合併，刪除群組只是把 group 清成 null。
+ * @returns 實際更新了幾筆
+ */
+export async function setCheckGroupName(
+  tripId: string,
+  from: unknown,
+  to: unknown,
+): Promise<number> {
+  const source = normalizeCheckGroup(from);
+  const target = normalizeCheckGroup(to);
+  if (source === target) return 0;
+  const rows = await db.checkItems.where('tripId').equals(tripId).toArray();
+  const affected = rows.filter((row) => normalizeCheckGroup(row.group) === source);
+  if (!affected.length) return 0;
+  const ts = now();
+  await db.checkItems.bulkPut(
+    affected.map((row) => ({ ...row, group: target, updatedAt: ts })),
+  );
+  return affected.length;
 }
 
 /* --------------------------------------------------------------- expenses */

@@ -529,12 +529,14 @@ button.chip[aria-pressed='true'] {
 
 /* ---------- checklist ---------- */
 .check-add {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(140px, 0.5fr) auto;
+  align-items: center;
   gap: var(--sp-2);
 }
 
 .check-add input {
-  flex: 1;
+  width: 100%;
   min-width: 0;
 }
 
@@ -544,6 +546,82 @@ button.chip[aria-pressed='true'] {
 
 .checklist-progress {
   height: 8px;
+}
+
+.check-groups {
+  display: grid;
+  gap: var(--sp-3);
+  min-width: 0;
+}
+
+.check-group {
+  min-width: 0;
+}
+
+.check-group-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  min-width: 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.check-group-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  min-height: 40px;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.check-group-toggle:hover .check-group-name {
+  color: var(--brand-strong);
+}
+
+.check-group-chevron {
+  flex: 0 0 auto;
+  width: 14px;
+  color: var(--text-3);
+  font-size: 11px;
+  text-align: center;
+}
+
+.check-group-name {
+  min-width: 0;
+  font-weight: 750;
+  overflow-wrap: anywhere;
+}
+
+.check-group-count {
+  flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.check-group-tools {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 2px;
+}
+
+.check-group-edit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  margin: var(--sp-2) 0;
+}
+
+.check-group-edit input {
+  flex: 1 1 160px;
+  min-width: 0;
 }
 
 .check-list {
@@ -597,6 +675,8 @@ button.chip[aria-pressed='true'] {
 .check-edit {
   display: flex;
   flex: 1;
+  flex-wrap: wrap;
+  align-items: center;
   min-width: 0;
   gap: var(--sp-2);
 }
@@ -605,18 +685,49 @@ button.chip[aria-pressed='true'] {
   min-width: 0;
 }
 
+.check-edit-text {
+  flex: 1 1 180px;
+}
+
+.check-edit-group {
+  flex: 1 1 130px;
+  max-width: 220px;
+}
+
 .checklist-empty {
   border: 1px dashed var(--line);
   border-radius: var(--radius);
 }
 
-@media (max-width: 560px) {
+@media (pointer: coarse) {
+  .check-group-toggle {
+    min-height: 44px;
+  }
+}
+
+@media (max-width: 680px) {
   .check-add {
-    flex-direction: column;
+    grid-template-columns: minmax(0, 1fr) auto;
   }
 
-  .check-row,
-  .check-edit {
+  .check-add-text {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .check-add .btn {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .check-add-group {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+}
+
+@media (max-width: 560px) {
+  .check-row {
     flex-wrap: wrap;
   }
 
@@ -624,8 +735,10 @@ button.chip[aria-pressed='true'] {
     margin-left: 32px;
   }
 
-  .check-edit input {
-    flex-basis: calc(100% - 32px);
+  .check-edit-text,
+  .check-edit-group {
+    flex-basis: 100%;
+    max-width: none;
   }
 }
 

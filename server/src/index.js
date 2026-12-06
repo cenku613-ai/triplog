@@ -206,6 +206,7 @@ const SCHEMA_HINT = {
     tripId: 'string',
     text: 'string',
     done: 'boolean',
+    group: 'string|null (optional user-defined group, e.g. Luggage or Tickets; null/absent = ungrouped)',
     order: 'number',
     createdAt: 'ISO',
     updatedAt: 'ISO',

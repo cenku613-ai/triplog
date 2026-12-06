@@ -125,7 +125,7 @@ Windows 的路徑寫成正斜線比較不容易出事，例：`"C:/Users/你/tri
 
 ## 6. 請先讀這段，再決定給不給寫入權限
 
-- **刪除只開放單筆勾選事項。** 11 個寫入工具中，`triplog_add_check_items`、`triplog_update_check_item`、`triplog_move_check_item` 可新增、勾選／改文字與排序；只有你明確要求時，agent 才應呼叫 `triplog_delete_check_item` 刪一筆，它會留下 `kind: "checkItems"` 的同步刪除記號。整趟旅行、行程項與支出沒有 MCP 刪除工具，結束旅行請用 `triplog_archive_trip`，真要刪就讓你在 app 裡動手。你在 app 刪掉的任何記錄都會留下 tombstone 並同步；直接拿可寫金鑰打 `POST /api/sync` 仍可推各種刪除記號，那本來就是完整寫入權限，所以別把可寫金鑰交給不打算讓他改資料的物件。
+- **刪除只開放單筆勾選事項。** 11 個寫入工具中，`triplog_add_check_items`、`triplog_update_check_item`、`triplog_move_check_item` 可新增、勾選／改文字、分組與排序（`group` 例如「行李」「票券」，移動只在同群組內）；只有你明確要求時，agent 才應呼叫 `triplog_delete_check_item` 刪一筆，它會留下 `kind: "checkItems"` 的同步刪除記號。整趟旅行、行程項與支出沒有 MCP 刪除工具，結束旅行請用 `triplog_archive_trip`，真要刪就讓你在 app 裡動手。你在 app 刪掉的任何記錄都會留下 tombstone 並同步；直接拿可寫金鑰打 `POST /api/sync` 仍可推各種刪除記號，那本來就是完整寫入權限，所以別把可寫金鑰交給不打算讓他改資料的物件。
 - **日期一定要落在旅行期間。** 超出 `startDate`～`endDate` 的行程項或支出會被直接拒絕——app 的天是照日期區間長的，越界的記錄會「寫得進去但看不到」。要加那天的，先請 agent 拉長旅行日期。
 - **匯率要由你確認。** 外幣支出沒給匯率時會報錯，並把後端記過的上一筆一起回給 agent 參考；正確做法是它來問你，而不是自己猜。主幣別一律 1。
 - **照片會離開裝置、進到 VPS。** 這跟純靜態部署時「資料只留本機」不一樣，而且歷史快照也含照片。不想讓照片出去就給唯讀 token，並留意 `TRIPLOG_KEEP`（基準檔留幾份）。

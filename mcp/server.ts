@@ -23,6 +23,7 @@ import {
   ListResourcesRequestSchema,
   ReadResourceRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js';
+import { normalizeCheckGroup } from '../src/lib/checklist';
 
 const VERSION = '0.1.0';
 const BASE_URL = (process.env.TRIPLOG_URL ?? 'https://triplogmo.duckdns.org').replace(/\/+$/, '');
@@ -306,6 +307,7 @@ function buildCheckItem(doc: any, tripId: string, input: any, id?: string, creat
     tripId,
     text: checkText(input.text),
     done: input.done === true,
+    group: normalizeCheckGroup(input.group),
     order: input.order ?? nextCheckOrder(doc, tripId, earlier),
     createdAt: createdAt ?? now(),
     updatedAt: now(),
@@ -342,6 +344,7 @@ const ITEM_PROPS = {
 const CHECK_PROPS = {
   text: { type: 'string', description: '勾選事項，會去掉頭尾空白；不可空白，最多 300 字元' },
   done: { type: 'boolean', description: '是否已完成；新增時預設 false' },
+  group: { type: 'string', description: '群組名稱（例如行李、票券），選填；空字串或省略＝未分組' },
   order: { type: 'number', description: '清單排序，小的在前；不給就排最後' },
 };
 
@@ -525,7 +528,7 @@ const TOOLS = [
   },
   {
     name: 'triplog_add_check_items',
-    description: '批次新增一趟旅行的勾選清單（行李、票券、待辦）。文字不可空白；不給 order 就接在最後。',
+    description: '批次新增一趟旅行的勾選清單（行李、票券、待辦）。文字不可空白；可用 group 分組（例如「行李」「票券」）；不給 order 就接在最後。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -544,12 +547,12 @@ const TOOLS = [
         created.push(buildCheckItem(doc, String(tripId), input, undefined, undefined, created));
       }
       const saved = await push({ trips: [touched(doc, String(tripId))].filter(Boolean), checkItems: created });
-      return { created: created.map((c) => ({ id: c.id, text: c.text, done: c.done, order: c.order })), saved };
+      return { created: created.map((c) => ({ id: c.id, text: c.text, done: c.done, group: c.group, order: c.order })), saved };
     },
   },
   {
     name: 'triplog_update_check_item',
-    description: '改一筆勾選事項的文字、完成狀態或排序（只蓋有送的欄位）。id 從 triplog_get_trip 的 checkItems 讀。',
+    description: '改一筆勾選事項的文字、完成狀態、群組或排序（只蓋有送的欄位）。id 從 triplog_get_trip 的 checkItems 讀。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -565,8 +568,8 @@ const TOOLS = [
       need(existing, `找不到勾選事項 ${checkItemId}`);
       const cleanPatch = patch && typeof patch === 'object' ? patch : {};
       need(
-        ['text', 'done', 'order'].some((key) => Object.prototype.hasOwnProperty.call(cleanPatch, key)),
-        'patch 至少要包含 text、done 或 order 其中一個欄位',
+        ['text', 'done', 'group', 'order'].some((key) => Object.prototype.hasOwnProperty.call(cleanPatch, key)),
+        'patch 至少要包含 text、done、group 或 order 其中一個欄位',
       );
       const next = buildCheckItem(doc, existing.tripId, { ...existing, ...cleanPatch }, String(checkItemId), existing.createdAt);
       const saved = await push({ trips: [touched(doc, existing.tripId)].filter(Boolean), checkItems: [next] });
@@ -575,7 +578,7 @@ const TOOLS = [
   },
   {
     name: 'triplog_move_check_item',
-    description: '把一筆勾選事項往上或往下移一格，和相鄰那筆交換 order。direction=-1 往上、1 往下；已在邊界時不會寫入。',
+    description: '把一筆勾選事項在「同一個群組內」往上或往下移一格，和相鄰那筆交換 order。direction=-1 往上、1 往下；已在邊界時不會寫入。',
     inputSchema: {
       type: 'object',
       properties: { checkItemId: { type: 'string' }, direction: { type: 'number', enum: [-1, 1] } },
@@ -587,14 +590,16 @@ const TOOLS = [
       const existing = (doc.checkItems ?? []).find((c: any) => c.id === checkItemId);
       need(existing, `找不到勾選事項 ${checkItemId}`);
       need(direction === -1 || direction === 1, 'direction 只能是 -1（往上）或 1（往下）');
-      const siblings = checkItemsOf(doc, existing.tripId);
+      const all = checkItemsOf(doc, existing.tripId);
+      const group = normalizeCheckGroup(existing.group);
+      const siblings = all.filter((c: any) => normalizeCheckGroup(c.group) === group);
       const index = siblings.findIndex((c: any) => c.id === checkItemId);
       const swapWith = siblings[index + direction];
       if (!swapWith) {
         return {
           moved: false,
           direction,
-          note: index === 0 && direction === -1 ? '已經在最上面了。' : '已經在最下面了。',
+          note: index === 0 && direction === -1 ? '已經在這個群組的最上面了。' : '已經在這個群組的最下面了。',
           checkItems: siblings,
         };
       }
@@ -610,7 +615,7 @@ const TOOLS = [
         direction,
         checkItem: next,
         swappedWith: swapped,
-        checkItems: [next, swapped, ...siblings.filter((c: any) => c.id !== next.id && c.id !== swapped.id)].sort(
+        checkItems: [next, swapped, ...all.filter((c: any) => c.id !== next.id && c.id !== swapped.id)].sort(
           (a: any, b: any) => a.order - b.order || String(a.createdAt).localeCompare(String(b.createdAt)) || String(a.id).localeCompare(String(b.id)),
         ),
         saved,
@@ -822,7 +827,7 @@ const server = new Server(
     instructions: [
       'TripLog 是一個離線優先的旅行記錄 app，這裡是它的同步後端。',
       '寫入流程：triplog_list_trips → triplog_get_trip（看既有 id、勾選清單與分類）→ triplog_add_items / triplog_add_expenses / triplog_add_check_items。',
-      '勾選清單可用 triplog_update_check_item 改文字或完成狀態、triplog_move_check_item 上下移動；只有使用者明確要求時才用 triplog_delete_check_item 刪單筆。',
+      '勾選清單可用 triplog_update_check_item 改文字、完成狀態或群組（group），triplog_move_check_item 只在同群組內上下移動；只有使用者明確要求時才用 triplog_delete_check_item 刪單筆。',
       '金額一律以原始幣別記錄，外幣一定要使用者確認匯率（rateToBase），不要猜。',
       '沒有 HTTP DELETE API。MCP 不刪旅行、行程項或支出；結束旅行用 triplog_archive_trip，勾選清單的單筆刪除則以 tombstone 同步。',
       '寫進去後，使用者的裝置要在 app「設定 → 跨裝置同步」按一次同步才會看到。',
