@@ -175,7 +175,7 @@ export const en: Dict = {
   /* --------------------------------------------------------------- weather */
   'weather.title': 'Weather along your trip',
   'weather.hint': 'Opening this tab sends itinerary coordinates and dates to Open-Meteo. No API key is required.',
-  'weather.horizon': 'Available from 92 days in the past through 16 days ahead; distant dates are not estimated.',
+  'weather.horizon': 'Available for the past 92 days and the next 16 days including today; distant dates are not estimated.',
   'weather.refresh': 'Refresh weather',
   'weather.loading': 'Loading weather…',
   'weather.updated': 'Updated {time}',
@@ -183,7 +183,7 @@ export const en: Dict = {
   'weather.noLocationsBody': 'Add coordinates to an itinerary item to see the local weather for each date.',
   'weather.addLocation': 'Set an itinerary location',
   'weather.outsideTitle': 'No weather for these dates',
-  'weather.outsideBody': 'Weather is currently available from 92 days in the past through 16 days ahead.',
+  'weather.outsideBody': 'Weather is currently available for the past 92 days and the next 16 days including today.',
   'weather.past': 'Historical weather',
   'weather.forecast': 'Daily forecast',
   'weather.locationCount': '{n?location|locations}',

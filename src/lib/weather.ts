@@ -1,5 +1,5 @@
 import type { DayItem, ISODate, Trip } from '../db/types';
-import { addDays, dateRange, today } from './dates';
+import { addDays, dateRange } from './dates';
 import { formatLatLng, isValidLatLng } from './places';
 
 const API_URL = 'https://api.open-meteo.com/v1/forecast';
@@ -10,7 +10,9 @@ const CACHE_MAX = 120;
 const BATCH_SIZE = 20;
 const REQUEST_TIMEOUT = 12_000;
 const PAST_DAYS = 92;
-const FORECAST_DAYS = 16;
+// Open-Meteo 的「16 天」含今天，所以可要求的最後一天是今天 +15。
+// 這裡若填 16，整批請求會回 400，所有地點一起沒有天氣。
+const FORECAST_DAYS = 15;
 const DAILY_FIELDS = [
   'weather_code',
   'temperature_2m_max',
@@ -66,7 +68,12 @@ export type WeatherLocationState =
   | { status: 'ready' | 'stale'; forecast: WeatherForecast }
   | { status: 'error'; error: WeatherErrorKind };
 
-export function forecastWindow(start: ISODate, end: ISODate, current = today()): WeatherPlan['window'] {
+/** Open-Meteo 以 UTC 判斷「今天」；用本地日期會在午夜後快一天，把 end_date 推過頭。 */
+function utcToday(): ISODate {
+  return new Date().toISOString().slice(0, 10) as ISODate;
+}
+
+export function forecastWindow(start: ISODate, end: ISODate, current = utcToday()): WeatherPlan['window'] {
   const earliest = addDays(current, -PAST_DAYS);
   const latest = addDays(current, FORECAST_DAYS);
   const from = start > earliest ? start : earliest;
@@ -74,7 +81,7 @@ export function forecastWindow(start: ISODate, end: ISODate, current = today()):
   return from <= to ? { start: from, end: to } : null;
 }
 
-export function buildWeatherPlan(trip: Trip, items: DayItem[], current = today()): WeatherPlan {
+export function buildWeatherPlan(trip: Trip, items: DayItem[], current = utcToday()): WeatherPlan {
   const window = forecastWindow(trip.startDate, trip.endDate, current);
   const dates = dateRange(trip.startDate, trip.endDate);
   const validDates = new Set(dates);

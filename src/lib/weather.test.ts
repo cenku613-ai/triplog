@@ -114,13 +114,29 @@ describe('行程天氣計畫', () => {
     expect(plan.activeLocations).toEqual([]);
   });
 
-  it('把長旅行限制在過去 92 天與未來 16 天內', () => {
+  it('把長旅行限制在過去 92 天與未來 16 天（含今天）內', () => {
     expect(forecastWindow('2026-08-01', '2027-01-01', '2026-11-25')).toEqual({
       start: '2026-08-25',
-      end: '2026-12-11',
+      end: '2026-12-10',
     });
     expect(forecastWindow('2025-01-01', '2025-01-03', '2026-11-25')).toBeNull();
     expect(forecastWindow('2027-01-01', '2027-01-03', '2026-11-25')).toBeNull();
+  });
+
+  it('行程尾端超出預報上限時，只查到 API 允許的最後一天', () => {
+    const plan = buildWeatherPlan(
+      { ...trip, startDate: '2026-12-20', endDate: '2026-12-25' },
+      [
+        item({ id: 'a', date: '2026-12-20', lat: 35.6812, lng: 139.7671 }),
+        item({ id: 'b', date: '2026-12-23', lat: 34.6873, lng: 135.5259 }),
+      ],
+      '2026-12-06',
+    );
+    // 12/22 已超出 Open-Meteo 的 allowed range，請求會整批 400；
+    // 視窗必須停在 12/21，12/23 的地點只能標成超出範圍。
+    expect(plan.window).toEqual({ start: '2026-12-20', end: '2026-12-21' });
+    expect(plan.activeLocations.map((p) => p.key)).toEqual(['35.6812,139.7671']);
+    expect(plan.days.map((day) => day.locations.length)).toEqual([1, 0, 0, 1, 0, 0]);
   });
 
   it('請求 URL 包含當地時區、日期範圍與每日氣象欄位', () => {

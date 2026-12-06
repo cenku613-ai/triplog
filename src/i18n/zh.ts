@@ -169,7 +169,7 @@ export const zh = {
   /* ------------------------------------------------------------ 天氣 */
   'weather.title': '行程當地天氣',
   'weather.hint': '開啟本頁時，會將行程項的座標與日期傳給 Open-Meteo 查詢；不需要 API 金鑰。',
-  'weather.horizon': '可查詢過去 92 天與未來 16 天；較遠的日期不會顯示推測資料。',
+  'weather.horizon': '可查詢過去 92 天與未來 16 天內（含今天）；較遠的日期不會顯示推測資料。',
   'weather.refresh': '更新天氣',
   'weather.loading': '天氣載入中…',
   'weather.updated': '更新於 {time}',
@@ -177,7 +177,7 @@ export const zh = {
   'weather.noLocationsBody': '先為行程項設定地點座標，就能依日期查看當地天氣。',
   'weather.addLocation': '設定行程地點',
   'weather.outsideTitle': '這段日期沒有天氣資料',
-  'weather.outsideBody': '目前只能查詢過去 92 天與未來 16 天。',
+  'weather.outsideBody': '目前只能查詢過去 92 天與未來 16 天內（含今天）。',
   'weather.past': '歷史天氣',
   'weather.forecast': '每日預報',
   'weather.locationCount': '{n?個地點|個地點}',
