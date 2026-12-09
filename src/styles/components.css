@@ -2503,6 +2503,98 @@ kbd {
   gap: var(--sp-2);
 }
 
+/* 群組只是票上的字串：標題列、改名與收合都跟著目前的票走，沒有另一張群組表 */
+.ticket-add-group {
+  flex: 0 1 200px;
+  min-width: 140px;
+}
+
+.ticket-groups {
+  display: grid;
+  gap: var(--sp-3);
+  min-width: 0;
+}
+
+.ticket-group {
+  min-width: 0;
+}
+
+.ticket-group-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  min-width: 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.ticket-group-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  min-height: 40px;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ticket-group-toggle:hover .ticket-group-name {
+  color: var(--brand-strong);
+}
+
+.ticket-group-chevron {
+  flex: 0 0 auto;
+  width: 14px;
+  color: var(--text-3);
+  font-size: 11px;
+  text-align: center;
+}
+
+.ticket-group-name {
+  min-width: 0;
+  font-weight: 750;
+  overflow-wrap: anywhere;
+}
+
+.ticket-group-count {
+  flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.ticket-group-tools {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 2px;
+}
+
+.ticket-group-edit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-top: var(--sp-2);
+  padding: var(--sp-2);
+  border: 1px dashed var(--line);
+  border-radius: var(--radius-s);
+  background: var(--surface-2);
+}
+
+.ticket-group-edit input {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+
+.ticket-group-label {
+  color: var(--text-3);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
 @media (max-width: 560px) {
   .ticket-row {
     flex-wrap: wrap;
@@ -2516,5 +2608,13 @@ kbd {
     width: 100%;
     justify-content: flex-start;
     padding-left: calc(56px + var(--sp-3));
+  }
+
+  .ticket-add-group {
+    flex: 1 1 100%;
+  }
+
+  .ticket-group-edit input {
+    flex-basis: 100%;
   }
 }

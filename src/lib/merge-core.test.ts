@@ -104,14 +104,15 @@ describe('merge-core 合併規則', () => {
   });
 
   it('門票同樣取並集，同 id 由 updatedAt 較新者勝，版本跟著升到 3', () => {
-    const older = row('ticket_a', '2026-01-01T00:00:00.000Z', { tripId: 't1', name: '舊門票.pdf' });
-    const newer = row('ticket_a', '2026-03-01T00:00:00.000Z', { tripId: 't1', name: '改名後.pdf' });
+    const older = row('ticket_a', '2026-01-01T00:00:00.000Z', { tripId: 't1', name: '舊門票.pdf', group: '交通' });
+    const newer = row('ticket_a', '2026-03-01T00:00:00.000Z', { tripId: 't1', name: '改名後.pdf', group: '住宿' });
     const merged = mergeBackupObjects(
       backup({ tickets: [older] }),
       backup({ tickets: [newer, row('ticket_b', '2026-03-02T00:00:00.000Z', { tripId: 't1', name: '登機證.png' })] }),
     );
     expect(merged.tickets).toHaveLength(2);
     expect(merged.tickets?.find((t) => t.id === 'ticket_a')?.name).toBe('改名後.pdf');
+    expect(merged.tickets?.find((t) => t.id === 'ticket_a')?.group).toBe('住宿');
     expect(merged.version).toBe(3);
   });
 
@@ -164,7 +165,7 @@ describe('merge-core 合併規則', () => {
         row('check_2', '2026-01-01T00:00:00.000Z', { tripId: 't2', text: '別帶' }),
       ],
       tickets: [
-        row('ticket_1', '2026-01-01T00:00:00.000Z', { tripId: 't1', name: '行李收據.png' }),
+        row('ticket_1', '2026-01-01T00:00:00.000Z', { tripId: 't1', name: '行李收據.png', group: '交通' }),
         row('ticket_2', '2026-01-01T00:00:00.000Z', { tripId: 't2', name: '別趟.pdf' }),
       ],
       meta: [
@@ -180,6 +181,7 @@ describe('merge-core 合併規則', () => {
     expect(slice.photos?.map((p) => p.id)).toEqual(['p1']);
     expect(slice.checkItems?.map((c) => c.id)).toEqual(['check_1']);
     expect(slice.tickets?.map((t) => t.id)).toEqual(['ticket_1']);
+    expect(slice.tickets?.[0].group).toBe('交通');
     expect(slice.meta).toEqual([{ key: 'rates', value: { 'TWD>JPY': 0.22 } }]);
     expect(slice.version).toBe(3);
   });

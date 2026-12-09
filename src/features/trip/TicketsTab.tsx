@@ -1,10 +1,25 @@
-import { useEffect, useRef, useState, type ChangeEvent } from 'react';
-import { addTickets, removeTickets, type TicketInput } from '../../db/repo';
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+} from 'react';
+import {
+  addTickets,
+  removeTickets,
+  setTicketGroupName,
+  updateTicketGroup,
+  type TicketInput,
+} from '../../db/repo';
 import type { Ticket } from '../../db/types';
 import { useUi } from '../../app/ui';
 import { useI18n } from '../../i18n';
 import { Thumb } from '../../components/Photos';
 import { humanSize, rasterize } from '../../lib/images';
+import { groupTickets, MAX_TICKET_GROUP, normalizeTicketGroup } from '../../lib/ticket';
 
 /** 一趟旅行的門票上限：與伺服器快照的 metadata 上限脫鉤，這裡是產品決定 */
 export const MAX_TRIP_TICKETS = 30;
@@ -26,10 +41,20 @@ type Busy = { done: number; total: number };
 export function TicketsTab({ tripId, tickets }: { tripId: string; tickets: Ticket[] }) {
   const { toast, ask } = useUi();
   const { t } = useI18n();
+  const groupListId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState<Busy | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
   const [viewing, setViewing] = useState<Ticket | null>(null);
+  const [draftGroup, setDraftGroup] = useState('');
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
+  const [renamingGroup, setRenamingGroup] = useState<string | null>(null);
+  const [groupNameDraft, setGroupNameDraft] = useState('');
+  const [groupBusy, setGroupBusy] = useState<string | null>(null);
+
+  const groups = useMemo(() => groupTickets(tickets), [tickets]);
+  const showGroupHeadings = groups.some((group) => group.name !== null);
+  const groupSuggestions = groups.flatMap((group) => (group.name ? [group.name] : []));
 
   const hasFile = (ticket: Ticket) => ticket.blob.size > 0;
 
@@ -76,6 +101,7 @@ export function TicketsTab({ tripId, tickets }: { tripId: string; tickets: Ticke
     if (files.length > room) toast(t('ticket.limit', { n: MAX_TRIP_TICKETS }), { kind: 'error' });
     setBusy({ done: 0, total: list.length });
     const inputs: TicketInput[] = [];
+    const group = normalizeTicketGroup(draftGroup);
     let failed = 0;
     for (let i = 0; i < list.length; i += 1) {
       const f = list[i];
@@ -90,6 +116,7 @@ export function TicketsTab({ tripId, tickets }: { tripId: string; tickets: Ticke
               mime: 'application/pdf',
               kind: 'pdf',
               blob: f,
+              group,
             });
           }
         } else if (isImage(f)) {
@@ -103,6 +130,7 @@ export function TicketsTab({ tripId, tickets }: { tripId: string; tickets: Ticke
               mime: raster.mime,
               kind: 'image',
               blob: raster.blob,
+              group,
             });
           }
         } else {
@@ -154,6 +182,77 @@ export function TicketsTab({ tripId, tickets }: { tripId: string; tickets: Ticke
     }
   }
 
+  async function moveTicket(ticket: Ticket, group: string): Promise<boolean> {
+    if (groupBusy) return false;
+    setGroupBusy(`move:${ticket.id}`);
+    try {
+      await updateTicketGroup(ticket.id, group);
+      toast(t('ticket.groupUpdated'));
+      return true;
+    } catch {
+      toast(t('ticket.saveFailed'), { kind: 'error' });
+      return false;
+    } finally {
+      setGroupBusy(null);
+    }
+  }
+
+  const toggleGroup = (key: string) => {
+    setCollapsed((current) => {
+      const next = new Set(current);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const startRenaming = (key: string, name: string | null) => {
+    setRenamingGroup(key);
+    setGroupNameDraft(name ?? '');
+  };
+
+  async function renameGroup(e: FormEvent, key: string) {
+    e.preventDefault();
+    const name = normalizeTicketGroup(groupNameDraft);
+    if (!name) {
+      toast(t('ticket.groupRequired'), { kind: 'error' });
+      return;
+    }
+    if (groupBusy) return;
+    setGroupBusy(`group:${key}`);
+    try {
+      await setTicketGroupName(tripId, key, name);
+      setRenamingGroup(null);
+      setGroupNameDraft('');
+      toast(t('ticket.groupRenamed'));
+    } catch {
+      toast(t('ticket.saveFailed'), { kind: 'error' });
+    } finally {
+      setGroupBusy(null);
+    }
+  }
+
+  async function removeGroup(key: string, name: string, count: number) {
+    if (
+      !(await ask(t('ticket.removeGroupQ', { group: name, n: count }), {
+        confirmLabel: t('ticket.removeGroup'),
+        danger: true,
+      }))
+    ) {
+      return;
+    }
+    if (groupBusy) return;
+    setGroupBusy(`group:${key}`);
+    try {
+      await setTicketGroupName(tripId, key, null);
+      toast(t('ticket.groupRemoved'));
+    } catch {
+      toast(t('ticket.saveFailed'), { kind: 'error' });
+    } finally {
+      setGroupBusy(null);
+    }
+  }
+
   return (
     <section className="card card-pad tickets" aria-labelledby="tickets-title">
       <div className="stack">
@@ -188,6 +287,16 @@ export function TicketsTab({ tripId, tickets }: { tripId: string; tickets: Ticke
           >
             ＋ {t('ticket.add')}
           </button>
+          <input
+            className="ticket-add-group"
+            value={draftGroup}
+            onChange={(e) => setDraftGroup(e.target.value)}
+            placeholder={t('ticket.groupPlaceholder')}
+            aria-label={t('ticket.groupAria')}
+            list={groupListId}
+            maxLength={MAX_TICKET_GROUP}
+            autoComplete="off"
+          />
           {busy ? (
             <span className="tiny spin" role="status">
               {t('ticket.busy', { done: busy.done, total: busy.total })}
@@ -196,6 +305,9 @@ export function TicketsTab({ tripId, tickets }: { tripId: string; tickets: Ticke
             <span className="tiny">{t('ticket.limitHint', { n: MAX_TRIP_TICKETS })}</span>
           )}
         </div>
+        <datalist id={groupListId}>
+          {groupSuggestions.map((name) => <option key={name} value={name} />)}
+        </datalist>
         <p className="tiny" style={{ margin: 0 }}>{t('ticket.formats')}</p>
 
         {tickets.length === 0 ? (
@@ -205,72 +317,103 @@ export function TicketsTab({ tripId, tickets }: { tripId: string; tickets: Ticke
             <p className="tiny">{t('ticket.emptyBody')}</p>
           </div>
         ) : (
-          <ul className="ticket-list">
-            {tickets.map((ticket) => {
-              const pending = !hasFile(ticket);
-              const working = deleting === ticket.id;
+          <div className={`ticket-groups${showGroupHeadings ? '' : ' is-flat'}`}>
+            {groups.map((group) => {
+              const isCollapsed = showGroupHeadings && collapsed.has(group.key);
+              const label = group.name ?? t('ticket.ungrouped');
               return (
-                <li className={`ticket-row${pending ? ' is-pending' : ''}`} key={ticket.id}>
-                  <button
-                    type="button"
-                    className="ticket-thumb"
-                    onClick={() => openTicket(ticket)}
-                    aria-label={t('ticket.openAria', { name: ticket.name })}
-                    disabled={pending}
-                  >
-                    {ticket.kind === 'image' && !pending ? (
-                      <Thumb blob={ticket.blob} alt="" />
-                    ) : (
-                      <span className={`ticket-kind ${ticket.kind}`} aria-hidden="true">
-                        {ticket.kind === 'pdf' ? t('ticket.pdf') : t('ticket.image')}
-                      </span>
-                    )}
-                  </button>
+                <section className="ticket-group" key={group.key ? `g:${group.key}` : '__ungrouped'}>
+                  {showGroupHeadings ? (
+                    <>
+                      <div className="ticket-group-head">
+                        <button
+                          type="button"
+                          className="ticket-group-toggle"
+                          aria-expanded={!isCollapsed}
+                          aria-label={t(isCollapsed ? 'ticket.expandGroup' : 'ticket.collapseGroup', { group: label })}
+                          onClick={() => toggleGroup(group.key)}
+                        >
+                          <span className="ticket-group-chevron" aria-hidden="true">{isCollapsed ? '▸' : '▾'}</span>
+                          <span className="ticket-group-name">{label}</span>
+                          <span className="badge ticket-group-count" role="status">
+                            {group.tickets.length}
+                          </span>
+                        </button>
+                        {group.name ? (
+                          <div className="ticket-group-tools">
+                            <button
+                              className="icon-btn"
+                              type="button"
+                              title={t('ticket.renameGroup')}
+                              aria-label={t('ticket.renameGroupAria', { group: label })}
+                              disabled={groupBusy !== null}
+                              onClick={() => startRenaming(group.key, group.name)}
+                            >
+                              ✎
+                            </button>
+                            <button
+                              className="icon-btn"
+                              type="button"
+                              title={t('ticket.removeGroup')}
+                              aria-label={t('ticket.removeGroupAria', { group: label })}
+                              disabled={groupBusy !== null}
+                              onClick={() => void removeGroup(group.key, label, group.tickets.length)}
+                            >
+                              ✕
+                            </button>
+                          </div>
+                        ) : null}
+                      </div>
+                      {renamingGroup === group.key ? (
+                        <form className="ticket-group-edit" onSubmit={(e) => void renameGroup(e, group.key)}>
+                          <input
+                            value={groupNameDraft}
+                            onChange={(e) => setGroupNameDraft(e.target.value)}
+                            aria-label={t('ticket.renameGroupAria', { group: label })}
+                            maxLength={MAX_TICKET_GROUP}
+                            autoFocus
+                          />
+                          <button className="btn btn-sm btn-primary" type="submit" disabled={groupBusy !== null}>
+                            {t('common.save')}
+                          </button>
+                          <button
+                            className="btn btn-sm"
+                            type="button"
+                            disabled={groupBusy !== null}
+                            onClick={() => {
+                              setRenamingGroup(null);
+                              setGroupNameDraft('');
+                            }}
+                          >
+                            {t('common.cancel')}
+                          </button>
+                        </form>
+                      ) : null}
+                    </>
+                  ) : null}
 
-                  <div className="ticket-info">
-                    <div className="ticket-name" title={ticket.name}>{ticket.name}</div>
-                    <div className="tiny">
-                      {ticket.kind === 'pdf' ? t('ticket.pdf') : t('ticket.image')}
-                      {' · '}
-                      {humanSize(ticket.size)}
-                      {pending ? <span className="ticket-pending"> · {t('ticket.pending')}</span> : null}
-                    </div>
-                  </div>
-
-                  <div className="ticket-tools">
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => openTicket(ticket)}
-                      disabled={pending || working}
-                      aria-label={t('ticket.openAria', { name: ticket.name })}
-                    >
-                      {t('ticket.open')}
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => downloadTicket(ticket)}
-                      disabled={pending || working}
-                      aria-label={t('ticket.downloadAria', { name: ticket.name })}
-                    >
-                      {t('ticket.download')}
-                    </button>
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      onClick={() => void remove(ticket)}
-                      disabled={working}
-                      title={t('common.delete')}
-                      aria-label={t('ticket.deleteAria', { name: ticket.name })}
-                    >
-                      ✕
-                    </button>
-                  </div>
-                </li>
+                  {isCollapsed ? null : (
+                    <ul className="ticket-list">
+                      {group.tickets.map((ticket) => (
+                        <TicketRow
+                          key={ticket.id}
+                          ticket={ticket}
+                          pending={!hasFile(ticket)}
+                          deleting={deleting === ticket.id}
+                          disabled={groupBusy !== null}
+                          groupListId={groupListId}
+                          onOpen={() => openTicket(ticket)}
+                          onDownload={() => downloadTicket(ticket)}
+                          onRemove={() => void remove(ticket)}
+                          onMove={(value) => moveTicket(ticket, value)}
+                        />
+                      ))}
+                    </ul>
+                  )}
+                </section>
               );
             })}
-          </ul>
+          </div>
         )}
       </div>
 
@@ -282,6 +425,156 @@ export function TicketsTab({ tripId, tickets }: { tripId: string; tickets: Ticke
         />
       ) : null}
     </section>
+  );
+}
+
+function TicketRow({
+  ticket,
+  pending,
+  deleting,
+  disabled,
+  groupListId,
+  onOpen,
+  onDownload,
+  onRemove,
+  onMove,
+}: {
+  ticket: Ticket;
+  pending: boolean;
+  deleting: boolean;
+  disabled: boolean;
+  groupListId: string;
+  onOpen: () => void;
+  onDownload: () => void;
+  onRemove: () => void;
+  /** 回傳 true 才收起編輯框；失敗時留在原地讓使用者重試 */
+  onMove: (group: string) => Promise<boolean>;
+}) {
+  const { t } = useI18n();
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [saving, setSaving] = useState(false);
+  const group = normalizeTicketGroup(ticket.group);
+  const working = deleting || disabled;
+
+  function startMoving() {
+    setDraft(group ?? '');
+    setEditing(true);
+  }
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    if (saving) return;
+    setSaving(true);
+    try {
+      if (await onMove(draft)) setEditing(false);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <li className="ticket-item">
+      <div className={`ticket-row${pending ? ' is-pending' : ''}`}>
+        <button
+          type="button"
+          className="ticket-thumb"
+          onClick={onOpen}
+          aria-label={t('ticket.openAria', { name: ticket.name })}
+          disabled={pending}
+        >
+          {ticket.kind === 'image' && !pending ? (
+            <Thumb blob={ticket.blob} alt="" />
+          ) : (
+            <span className={`ticket-kind ${ticket.kind}`} aria-hidden="true">
+              {ticket.kind === 'pdf' ? t('ticket.pdf') : t('ticket.image')}
+            </span>
+          )}
+        </button>
+
+        <div className="ticket-info">
+          <div className="ticket-name" title={ticket.name}>{ticket.name}</div>
+          <div className="tiny">
+            {ticket.kind === 'pdf' ? t('ticket.pdf') : t('ticket.image')}
+            {' · '}
+            {humanSize(ticket.size)}
+            {pending ? <span className="ticket-pending"> · {t('ticket.pending')}</span> : null}
+          </div>
+          <div className="tiny ticket-group-label">
+            {t('ticket.groupLabel', { group: group ?? t('ticket.ungrouped') })}
+          </div>
+        </div>
+
+        <div className="ticket-tools">
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => {
+              if (editing) setEditing(false);
+              else startMoving();
+            }}
+            disabled={working || saving}
+            title={t('ticket.groupChange')}
+          >
+            {t('ticket.group')}
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={onOpen}
+            disabled={pending || working}
+            aria-label={t('ticket.openAria', { name: ticket.name })}
+          >
+            {t('ticket.open')}
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={onDownload}
+            disabled={pending || working}
+            aria-label={t('ticket.downloadAria', { name: ticket.name })}
+          >
+            {t('ticket.download')}
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={onRemove}
+            disabled={working}
+            title={t('common.delete')}
+            aria-label={t('ticket.deleteAria', { name: ticket.name })}
+          >
+            ✕
+          </button>
+        </div>
+      </div>
+
+      {editing ? (
+        <form className="ticket-group-edit" onSubmit={(e) => void submit(e)}>
+          <input
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            placeholder={t('ticket.groupPlaceholder')}
+            aria-label={t('ticket.groupEditAria', { name: ticket.name })}
+            list={groupListId}
+            maxLength={MAX_TICKET_GROUP}
+            autoComplete="off"
+            autoFocus
+          />
+          <button className="btn btn-sm btn-primary" type="submit" disabled={saving || disabled}>
+            {t('common.save')}
+          </button>
+          <button
+            className="btn btn-sm"
+            type="button"
+            disabled={saving}
+            onClick={() => setEditing(false)}
+          >
+            {t('common.cancel')}
+          </button>
+        </form>
+      ) : null}
+    </li>
   );
 }
 

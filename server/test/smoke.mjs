@@ -138,7 +138,7 @@ function fixture() {
       { id: 'check_b1', tripId: 'trip_b', text: 'Other trip', done: false, order: 10, createdAt: iso(0), updatedAt: iso(0) },
     ],
     tickets: [
-      { id: 'ticket_a1', tripId: 'trip_a', name: 'Boarding pass.pdf', mime: 'application/pdf', kind: 'pdf', size: 8, createdAt: iso(0), updatedAt: iso(0) },
+      { id: 'ticket_a1', tripId: 'trip_a', name: 'Boarding pass.pdf', mime: 'application/pdf', kind: 'pdf', size: 8, group: '  Transport  ', createdAt: iso(0), updatedAt: iso(0) },
     ],
     meta: [{ key: 'rates', value: { 'TWD>JPY': 0.21 } }],
   };
@@ -192,6 +192,7 @@ await check('GET /api/base 回基準（照片無 base64）', async () => {
   assert.equal(r.json.base.checkItems.length, 3);
   assert.equal(r.json.base.tickets.length, 1);
   assert.equal(r.json.base.tickets[0].data, undefined, '門票檔案不進基準檔，只留 metadata');
+  assert.equal(r.json.base.tickets[0].group, 'Transport', '群組空白會收斂後保留');
   assert.equal(r.json.counts.trip_a.items, 1);
   assert.equal(r.json.counts.trip_a.checkItems, 2);
   assert.equal(r.json.counts.trip_a.tickets, 1);
@@ -210,6 +211,7 @@ await check('GET /api/trips/:id 明細', async () => {
   assert.deepEqual(r.json.checkItems.map((c) => c.id), ['check_a1', 'check_a2']);
   assert.deepEqual(r.json.tickets.map((x) => x.id), ['ticket_a1']);
   assert.equal(r.json.tickets[0].data, undefined);
+  assert.equal(r.json.tickets[0].group, 'Transport');
   assert.equal(r.json.photos[0].artist, 'Someone');
 });
 await check('GET /api/trips/:id/export 含照片與門票 metadata', async () => {
@@ -218,6 +220,7 @@ await check('GET /api/trips/:id/export 含照片與門票 metadata', async () =>
   assert.equal(r.json.backup.version, 3);
   assert.deepEqual(r.json.backup.checkItems.map((c) => c.id), ['check_a1', 'check_a2']);
   assert.deepEqual(r.json.backup.tickets.map((x) => x.id), ['ticket_a1']);
+  assert.equal(r.json.backup.tickets[0].group, 'Transport');
   assert.equal(r.json.backup.tickets[0].data, undefined, '單趟匯出也不該把檔案本體塞進去');
 });
 await check('GET /api/summary 統計', async () => {

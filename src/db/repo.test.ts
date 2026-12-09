@@ -27,8 +27,10 @@ import {
   removeTickets,
   setCheckGroupName,
   setRate,
+  setTicketGroupName,
   lookupRate,
   updateCheckItem,
+  updateTicketGroup,
 } from './repo';
 
 async function reset() {
@@ -432,7 +434,7 @@ describe('電子門票', () => {
     const tripId = await createTrip(tripSeed);
     const other = await createTrip({ ...tripSeed, name: '別趟' });
     const ids = await addTickets([
-      { tripId, name: '  登機\\證\n.pdf  ', mime: 'application/pdf', kind: 'pdf', blob: pdf() },
+      { tripId, name: '  登機\\證\n.pdf  ', mime: 'application/pdf', kind: 'pdf', blob: pdf(), group: '  交通  ' },
       { tripId, name: '   ', mime: 'image/jpeg', kind: 'image', blob: new Blob(['jpg'], { type: 'image/jpeg' }) },
       { tripId: other, name: '別趟的票.pdf', mime: 'application/pdf', kind: 'pdf', blob: pdf() },
     ]);
@@ -440,9 +442,32 @@ describe('電子門票', () => {
     expect(ids[0]).toMatch(/^ticket_/);
     const rows = await listTicketsOfTrip(tripId);
     expect(rows.map((r) => r.name)).toEqual(['登機 證 .pdf', '門票']);
-    expect(rows[0]).toMatchObject({ mime: 'application/pdf', kind: 'pdf', size: 8 });
+    expect(rows[0]).toMatchObject({ mime: 'application/pdf', kind: 'pdf', size: 8, group: '交通' });
+    expect(rows[1].group).toBeNull();
     expect(rows[0].createdAt.localeCompare(rows[1].createdAt)).toBeLessThan(0);
     expect(await listTicketsOfTrip(other)).toHaveLength(1);
+  });
+
+  it('門票可換群組、整個群組改名會合併，移除群組則回到未分組', async () => {
+    const tripId = await createTrip(tripSeed);
+    const [a, b, c] = await addTickets([
+      { tripId, name: 'a.pdf', mime: 'application/pdf', kind: 'pdf', blob: pdf(), group: '交通' },
+      { tripId, name: 'b.pdf', mime: 'application/pdf', kind: 'pdf', blob: pdf(), group: '住宿' },
+      { tripId, name: 'c.pdf', mime: 'application/pdf', kind: 'pdf', blob: pdf() },
+    ]);
+
+    await updateTicketGroup(a, '住宿');
+    expect((await db.tickets.get(a))?.group).toBe('住宿');
+
+    await setTicketGroupName(tripId, '住宿', '票券');
+    expect((await db.tickets.get(a))?.group).toBe('票券');
+    expect((await db.tickets.get(b))?.group).toBe('票券');
+    expect((await db.tickets.get(c))?.group).toBeNull();
+
+    await setTicketGroupName(tripId, '票券', null);
+    expect((await db.tickets.get(a))?.group).toBeNull();
+    expect((await db.tickets.get(b))?.group).toBeNull();
+    expect(await setTicketGroupName(tripId, '不存在', '別處')).toBe(0);
   });
 
   it('刪門票會連 Blob 一起清掉，並留下 tickets 記號', async () => {
@@ -459,12 +484,13 @@ describe('電子門票', () => {
   it('備份會把票轉成 base64 並升到 version 3，還原後檔案讀得回來', async () => {
     const tripId = await createTrip(tripSeed);
     await addTickets([
-      { tripId, name: '登機證.pdf', mime: 'application/pdf', kind: 'pdf', blob: pdf('%PDF-1.7 真的內容') },
+      { tripId, name: '登機證.pdf', mime: 'application/pdf', kind: 'pdf', blob: pdf('%PDF-1.7 真的內容'), group: '交通' },
     ]);
 
     const dump = await exportBackup();
     expect(dump.version).toBe(3);
     expect(dump.tickets?.[0].data).toMatch(/^data:application\/pdf;base64,/);
+    expect(dump.tickets?.[0].group).toBe('交通');
 
     await clearAll();
     expect(await db.tickets.count()).toBe(0);
@@ -474,6 +500,7 @@ describe('電子門票', () => {
     const rows = await db.tickets.toArray();
     expect(await rows[0].blob.text()).toBe('%PDF-1.7 真的內容');
     expect(rows[0].size).toBe(rows[0].blob.size);
+    expect(rows[0].group).toBe('交通');
 
     await importBackup(dump, 'merge');
     await importBackup(dump, 'merge');
@@ -483,13 +510,13 @@ describe('電子門票', () => {
   it('只帶名單的同步快照沒有 data，匯入後是空的佔位 Blob，等檔案端點補上', async () => {
     const tripId = await createTrip(tripSeed);
     await addTickets([
-      { tripId, name: '門票.png', mime: 'image/png', kind: 'image', blob: new Blob(['png'], { type: 'image/png' }) },
+      { tripId, name: '門票.png', mime: 'image/png', kind: 'image', blob: new Blob(['png'], { type: 'image/png' }), group: '景點' },
     ]);
 
     const meta = await exportBackup({ ticketMetadataOnly: true });
     expect(meta.version).toBe(3);
     expect(meta.tickets?.[0].data).toBeUndefined();
-    expect(meta.tickets?.[0]).toMatchObject({ name: '門票.png', mime: 'image/png' });
+    expect(meta.tickets?.[0]).toMatchObject({ name: '門票.png', mime: 'image/png', group: '景點' });
 
     await clearAll();
     await importBackup(meta, 'merge');
@@ -497,6 +524,7 @@ describe('電子門票', () => {
     expect(rows).toHaveLength(1);
     expect(rows[0].blob.size).toBe(0);
     expect(rows[0].blob.type).toBe('image/png');
+    expect(rows[0].group).toBe('景點');
   });
 
   it('舊備份沒有 tickets 也能還原，視為沒有門票', async () => {

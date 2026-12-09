@@ -136,6 +136,8 @@ export interface Ticket {
   kind: 'image' | 'pdf';
   /** 原始檔案大小；卡片不必載入 Blob 也能先顯示 */
   size: number;
+  /** 使用者自訂群組；null／未提供＝未分組。舊資料與舊備份都沒有這個欄位 */
+  group?: string | null;
   blob: Blob;
   createdAt: ISODateTime;
   updatedAt: ISODateTime;

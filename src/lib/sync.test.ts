@@ -11,7 +11,7 @@
 import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_CATEGORIES, db } from '../db/db';
-import { addPhotos, addTickets, createCheckItem, createDayItem, createExpense, createTrip, deleteTrip, exportBackup } from '../db/repo';
+import { addPhotos, addTickets, createCheckItem, createDayItem, createExpense, createTrip, deleteTrip, exportBackup, updateTicketGroup } from '../db/repo';
 import { pullFromServer, syncNow, type SyncConfig } from './sync';
 
 const cfg: SyncConfig = { baseUrl: 'http://127.0.0.1:9999', apiKey: 'tlk_test', auto: false };
@@ -101,7 +101,7 @@ async function seeded() {
   const [photoId] = await addPhotos([{ tripId, dayItemId: itemId, raster, source: 'device' }]);
   const checkId = await createCheckItem(tripId, '帶護照');
   const [ticketId] = await addTickets([
-    { tripId, name: '登機證.pdf', mime: 'application/pdf', kind: 'pdf', blob: new Blob(['PDF'], { type: 'application/pdf' }) },
+    { tripId, name: '登機證.pdf', mime: 'application/pdf', kind: 'pdf', blob: new Blob(['PDF'], { type: 'application/pdf' }), group: '交通' },
   ]);
   return { tripId, itemId, expenseId, photoId, checkId, ticketId };
 }
@@ -213,6 +213,8 @@ describe('同步套用刪除記號', () => {
     expect(first.ticketsUploaded).toBe(1);
     const pushed = server.pushes[server.pushes.length - 1];
     expect(pushed?.tickets).toHaveLength(1);
+    // 群組跟著 metadata 走，不需要另一趟請求
+    expect(pushed?.tickets[0].group).toBe('交通');
     // 基準檔裡不能有檔案本體，PDF 一多會撐爆 32 MB 上限
     expect(pushed?.tickets[0].data).toBeUndefined();
     expect(server.files[ticketId]?.data).toMatch(/^data:application\/pdf;base64,/);
@@ -221,13 +223,34 @@ describe('同步套用刪除記號', () => {
     expect(second.ticketsUploaded).toBe(0);
   });
 
+  it('門票換群組會更新 updatedAt，同步時新群組壓過遠端舊值', async () => {
+    const { tripId, ticketId } = await seeded();
+    remoteBase({
+      trips: [{ ...tripSeed, id: tripId, updatedAt: stamp(9) }],
+      tickets: [
+        {
+          id: ticketId, tripId, name: '登機證.pdf', mime: 'application/pdf', kind: 'pdf',
+          size: 3, group: '舊群組', createdAt: stamp(8), updatedAt: stamp(8),
+        },
+      ],
+    });
+
+    await updateTicketGroup(ticketId, '新群組');
+    await syncNow(cfg);
+
+    const row = await db.tickets.get(ticketId);
+    expect(row?.group).toBe('新群組');
+    const pushed = server.pushes[server.pushes.length - 1];
+    expect(pushed?.tickets.find((ticket: any) => ticket.id === ticketId)?.group).toBe('新群組');
+  });
+
   it('新裝置先拿到 metadata，再從 /api/tickets/get 把檔案補齊', async () => {
     remoteBase({
       trips: [{ ...tripSeed, id: 'trip_remote', updatedAt: stamp() }],
       tickets: [
         {
           id: 'ticket_remote', tripId: 'trip_remote', name: '登機證.pdf', mime: 'application/pdf', kind: 'pdf',
-          size: 3, createdAt: stamp(2), updatedAt: stamp(),
+          size: 3, group: '住宿', createdAt: stamp(2), updatedAt: stamp(),
         },
       ],
     });
@@ -237,6 +260,7 @@ describe('同步套用刪除記號', () => {
     expect(r.pulled.tickets).toBe(1);
     expect(r.ticketsDownloaded).toBe(1);
     const row = await db.tickets.get('ticket_remote');
+    expect(row?.group).toBe('住宿');
     expect(await row?.blob.text()).toBe('PDF');
     expect(row?.size).toBe(3);
   });

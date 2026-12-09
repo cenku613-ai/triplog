@@ -161,7 +161,9 @@ function normalizeTickets(input) {
       typeof raw.createdAt === 'string' && !Number.isNaN(Date.parse(raw.createdAt)) ? raw.createdAt : now;
     const updatedAt =
       typeof raw.updatedAt === 'string' && !Number.isNaN(Date.parse(raw.updatedAt)) ? raw.updatedAt : createdAt;
-    out.push({
+    // 群組沿用客戶端的規則：空白收斂、上限 60 個字，空字串＝未分組（不寫進快照）
+    const group = [...String(raw.group ?? '').trim().replace(/\s+/g, ' ')].slice(0, 60).join('');
+    const row = {
       id: raw.id.slice(0, 80),
       tripId: raw.tripId.slice(0, 80),
       name: name || '門票',
@@ -170,7 +172,9 @@ function normalizeTickets(input) {
       size: Math.trunc(size),
       createdAt,
       updatedAt,
-    });
+    };
+    if (group) row.group = group;
+    out.push(row);
   }
   out.sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
   return out.length > MAX_SNAPSHOT_TICKETS ? out.slice(out.length - MAX_SNAPSHOT_TICKETS) : out;

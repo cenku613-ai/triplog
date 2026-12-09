@@ -252,6 +252,7 @@ const SCHEMA_HINT = {
     mime: 'image/jpeg|image/png|image/webp|image/gif|application/pdf',
     kind: 'image|pdf',
     size: 'number (bytes of the stored file, max 10 MB)',
+    group: 'string (optional, max 60 chars; absent = ungrouped)',
     createdAt: 'ISO',
     updatedAt: 'ISO',
     note: 'metadata only here; bytes live on the server and move via POST /api/tickets/get|status|put',

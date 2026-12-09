@@ -18,6 +18,7 @@ import { t } from '../i18n';
 import { blobToDataUrl, dataUrlToBlob, type Raster } from '../lib/images';
 import { suppressDeleted, tombstone } from '../lib/merge-core';
 import { normalizeCheckGroup } from '../lib/checklist';
+import { normalizeTicketGroup } from '../lib/ticket';
 import type { ISODate } from './types';
 
 /* ------------------------------------------------------------- 刪除記號 */
@@ -234,6 +235,8 @@ export type TicketInput = {
   mime: string;
   kind: Ticket['kind'];
   blob: Blob;
+  /** 匯入當下要放進哪個群組；沒給就是未分組 */
+  group?: unknown;
 };
 
 /** 存一份（或一批）門票，回傳新的 id；先建 metadata，檔案同步時再單獨搬 */
@@ -249,6 +252,7 @@ export async function addTickets(inputs: TicketInput[]): Promise<string[]> {
       mime: input.mime,
       kind: input.kind,
       size: input.blob.size,
+      group: normalizeTicketGroup(input.group),
       blob: input.blob,
       createdAt: ts,
       updatedAt: ts,
@@ -258,6 +262,34 @@ export async function addTickets(inputs: TicketInput[]): Promise<string[]> {
     await db.tickets.bulkAdd(rows);
   });
   return rows.map((r) => r.id);
+}
+
+/** 單張門票換群組；空字串＝移到未分組 */
+export async function updateTicketGroup(id: string, group: unknown): Promise<void> {
+  await db.tickets.update(id, { group: normalizeTicketGroup(group), updatedAt: now() });
+}
+
+/**
+ * 把整個群組改名或移到未分組，規則與清單群組相同：
+ * 改名到既有群組會自然合併，刪除群組只是把 group 清成 null。
+ * @returns 實際更新了幾張票
+ */
+export async function setTicketGroupName(
+  tripId: string,
+  from: unknown,
+  to: unknown,
+): Promise<number> {
+  const source = normalizeTicketGroup(from);
+  const target = normalizeTicketGroup(to);
+  if (source === target) return 0;
+  const rows = await db.tickets.where('tripId').equals(tripId).toArray();
+  const affected = rows.filter((row) => normalizeTicketGroup(row.group) === source);
+  if (!affected.length) return 0;
+  const ts = now();
+  await db.tickets.bulkPut(
+    affected.map((row) => ({ ...row, group: target, updatedAt: ts })),
+  );
+  return affected.length;
 }
 
 /** 刪門票：Blob 跟著列一起清掉，記號讓它不會被別台帶回來 */
