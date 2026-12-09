@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { DEFAULT_CATEGORIES, db } from './db';
 import {
   addPhotos,
+  addTickets,
   buildExpense,
   clearAll,
   createCheckItem,
@@ -18,10 +19,12 @@ import {
   listCategories,
   listCheckItems,
   listPhotosOfDayItem,
+  listTicketsOfTrip,
   moveCheckItem,
   nextOrder,
   parseBackup,
   removePhotos,
+  removeTickets,
   setCheckGroupName,
   setRate,
   lookupRate,
@@ -282,7 +285,7 @@ const raster = {
   mime: 'image/jpeg',
 };
 
-/** 湊一趟有行程項、支出、照片與清單的旅行，回五個 id，刪除記號的測試全靠它 */
+/** 湊一趟有行程項、支出、照片、清單與門票的旅行，回六個 id，刪除記號的測試全靠它 */
 async function seeded() {
   const tripId = await createTrip(tripSeed);
   const itemId = await createDayItem({
@@ -303,7 +306,10 @@ async function seeded() {
   });
   const [photoId] = await addPhotos([{ tripId, dayItemId: itemId, raster, source: 'device' }]);
   const checkId = await createCheckItem(tripId, '帶護照');
-  return { tripId, itemId, expenseId, photoId, checkId };
+  const [ticketId] = await addTickets([
+    { tripId, name: '登機證.pdf', mime: 'application/pdf', kind: 'pdf', blob: new Blob(['%PDF-1.4'], { type: 'application/pdf' }) },
+  ]);
+  return { tripId, itemId, expenseId, photoId, checkId, ticketId };
 }
 
 describe('勾選清單', () => {
@@ -419,27 +425,117 @@ describe('勾選清單', () => {
   });
 });
 
+describe('電子門票', () => {
+  const pdf = (text = '%PDF-1.4') => new Blob([text], { type: 'application/pdf' });
+
+  it('新增時清乾淨檔名、記下大小，並照加入順序列出這一趟的票', async () => {
+    const tripId = await createTrip(tripSeed);
+    const other = await createTrip({ ...tripSeed, name: '別趟' });
+    const ids = await addTickets([
+      { tripId, name: '  登機\\證\n.pdf  ', mime: 'application/pdf', kind: 'pdf', blob: pdf() },
+      { tripId, name: '   ', mime: 'image/jpeg', kind: 'image', blob: new Blob(['jpg'], { type: 'image/jpeg' }) },
+      { tripId: other, name: '別趟的票.pdf', mime: 'application/pdf', kind: 'pdf', blob: pdf() },
+    ]);
+
+    expect(ids[0]).toMatch(/^ticket_/);
+    const rows = await listTicketsOfTrip(tripId);
+    expect(rows.map((r) => r.name)).toEqual(['登機 證 .pdf', '門票']);
+    expect(rows[0]).toMatchObject({ mime: 'application/pdf', kind: 'pdf', size: 8 });
+    expect(rows[0].createdAt.localeCompare(rows[1].createdAt)).toBeLessThan(0);
+    expect(await listTicketsOfTrip(other)).toHaveLength(1);
+  });
+
+  it('刪門票會連 Blob 一起清掉，並留下 tickets 記號', async () => {
+    const tripId = await createTrip(tripSeed);
+    const [id] = await addTickets([
+      { tripId, name: '門票.pdf', mime: 'application/pdf', kind: 'pdf', blob: pdf() },
+    ]);
+    await removeTickets([id]);
+
+    expect(await db.tickets.count()).toBe(0);
+    expect(await db.tombstones.get(id)).toMatchObject({ id, kind: 'tickets', deletedAt: expect.any(String) });
+  });
+
+  it('備份會把票轉成 base64 並升到 version 3，還原後檔案讀得回來', async () => {
+    const tripId = await createTrip(tripSeed);
+    await addTickets([
+      { tripId, name: '登機證.pdf', mime: 'application/pdf', kind: 'pdf', blob: pdf('%PDF-1.7 真的內容') },
+    ]);
+
+    const dump = await exportBackup();
+    expect(dump.version).toBe(3);
+    expect(dump.tickets?.[0].data).toMatch(/^data:application\/pdf;base64,/);
+
+    await clearAll();
+    expect(await db.tickets.count()).toBe(0);
+
+    const counts = await importBackup(dump, 'replace');
+    expect(counts.tickets).toBe(1);
+    const rows = await db.tickets.toArray();
+    expect(await rows[0].blob.text()).toBe('%PDF-1.7 真的內容');
+    expect(rows[0].size).toBe(rows[0].blob.size);
+
+    await importBackup(dump, 'merge');
+    await importBackup(dump, 'merge');
+    expect(await db.tickets.count()).toBe(1);
+  });
+
+  it('只帶名單的同步快照沒有 data，匯入後是空的佔位 Blob，等檔案端點補上', async () => {
+    const tripId = await createTrip(tripSeed);
+    await addTickets([
+      { tripId, name: '門票.png', mime: 'image/png', kind: 'image', blob: new Blob(['png'], { type: 'image/png' }) },
+    ]);
+
+    const meta = await exportBackup({ ticketMetadataOnly: true });
+    expect(meta.version).toBe(3);
+    expect(meta.tickets?.[0].data).toBeUndefined();
+    expect(meta.tickets?.[0]).toMatchObject({ name: '門票.png', mime: 'image/png' });
+
+    await clearAll();
+    await importBackup(meta, 'merge');
+    const rows = await db.tickets.toArray();
+    expect(rows).toHaveLength(1);
+    expect(rows[0].blob.size).toBe(0);
+    expect(rows[0].blob.type).toBe('image/png');
+  });
+
+  it('舊備份沒有 tickets 也能還原，視為沒有門票', async () => {
+    const tripId = await createTrip(tripSeed);
+    await addTickets([
+      { tripId, name: '門票.pdf', mime: 'application/pdf', kind: 'pdf', blob: pdf() },
+    ]);
+    const dump = await exportBackup();
+    delete dump.tickets;
+    dump.version = 1;
+    await importBackup(dump, 'replace');
+    expect(await db.trips.count()).toBe(1);
+    expect(await db.tickets.count()).toBe(0);
+  });
+});
+
 describe('刪除記號（tombstone）', () => {
-  it('刪掉旅行會替五張表各留一筆記號，並跟著匯出檔走出去', async () => {
-    const { tripId, itemId, expenseId, photoId, checkId } = await seeded();
+  it('刪掉旅行會替六張表各留一筆記號，並跟著匯出檔走出去', async () => {
+    const { tripId, itemId, expenseId, photoId, checkId, ticketId } = await seeded();
     await deleteTrip(tripId);
 
     const markers = await db.tombstones.toArray();
     const byId = new Map(markers.map((m) => [m.id, m.kind]));
-    expect([...byId.keys()].sort()).toEqual([expenseId, itemId, photoId, tripId, checkId].sort());
+    expect([...byId.keys()].sort()).toEqual([expenseId, itemId, photoId, tripId, checkId, ticketId].sort());
     expect(byId.get(tripId)).toBe('trips');
     expect(byId.get(itemId)).toBe('dayItems');
     expect(byId.get(expenseId)).toBe('expenses');
     expect(byId.get(photoId)).toBe('photos');
     expect(byId.get(checkId)).toBe('checkItems');
+    expect(byId.get(ticketId)).toBe('tickets');
     expect(await db.checkItems.count()).toBe(0);
+    expect(await db.tickets.count()).toBe(0);
     for (const m of markers) expect(Date.parse(m.deletedAt)).not.toBeNaN();
 
     // 匯出（同步推的就是這份）要帶著記號，否則另一端下次推並集就又長回來
     const dump = await exportBackup();
     expect(dump.tombstones?.map((m) => m.id).sort()).toEqual([...byId.keys()].sort());
     // 只推不含照片的那份也要有
-    expect((await exportBackup({ excludePhotos: true })).tombstones).toHaveLength(5);
+    expect((await exportBackup({ excludePhotos: true })).tombstones).toHaveLength(6);
   });
 
   it('刪行程項只替「真的消失的」記號：改掛到旅行的支出不算', async () => {
@@ -515,7 +611,7 @@ describe('刪除記號（tombstone）', () => {
     const { tripId } = await seeded();
     await deleteTrip(tripId);
     const n = await db.tombstones.count();
-    expect(n).toBe(5);
+    expect(n).toBe(6);
 
     await clearAll();
     expect(await db.trips.count()).toBe(0);

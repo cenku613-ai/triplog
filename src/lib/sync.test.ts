@@ -5,21 +5,26 @@
  * 這一檔要驗的是中間那段：伺服器的記號怎麼落到本機（把列真的清掉），
  * 以及本機的記號怎麼跟著推送回到伺服器——少了這一段，刪除就只在這台裝置上生效。
  *
- * 後端用一支假 fetch 代替：只認 /api/base、/api/backup、/api/photos/get 三條路，
- * 內容直接由測試擺進去（不經過去跑 server/，那是 smoke.mjs 的工作）。
+ * 後端用一支假 fetch 代替：只認 /api/base、/api/backup、/api/photos/get 與 /api/tickets/*
+ * 幾條路，內容直接由測試擺進去（不經過去跑 server/，那是 smoke.mjs 的工作）。
  */
 import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_CATEGORIES, db } from '../db/db';
-import { addPhotos, createCheckItem, createDayItem, createExpense, createTrip, deleteTrip, exportBackup } from '../db/repo';
+import { addPhotos, addTickets, createCheckItem, createDayItem, createExpense, createTrip, deleteTrip, exportBackup } from '../db/repo';
 import { pullFromServer, syncNow, type SyncConfig } from './sync';
 
 const cfg: SyncConfig = { baseUrl: 'http://127.0.0.1:9999', apiKey: 'tlk_test', auto: false };
 
-/** 假後端的狀態：base 是基準檔（null 代表還沒資料，要回 404），pushes 收每一次推上來的文件 */
-const server: { base: Record<string, unknown> | null; pushes: Record<string, any>[] } = {
+/** 假後端的狀態：base 是基準檔（null 代表還沒資料，要回 404），pushes 收每一次推上來的文件，files 是門票檔案庫 */
+const server: {
+  base: Record<string, unknown> | null;
+  pushes: Record<string, any>[];
+  files: Record<string, { mime: string; size: number; data: string }>;
+} = {
   base: null,
   pushes: [],
+  files: {},
 };
 
 const ok = (json: unknown) => ({ ok: true, status: 200, json: async () => json }) as unknown as Response;
@@ -37,6 +42,27 @@ function route(url: string, init?: RequestInit): Response {
   if (path === '/api/backup') {
     server.pushes.push(JSON.parse(String(init?.body)) as Record<string, any>);
     return ok({ savedAt: new Date().toISOString(), bytes: 4096 });
+  }
+  if (path === '/api/tickets/status') {
+    const body = JSON.parse(String(init?.body)) as { ticketIds?: string[] };
+    const ids = body.ticketIds ?? [];
+    return ok({
+      have: ids.filter((id) => server.files[id]),
+      pending: ids.filter((id) => !server.files[id]),
+      missing: [],
+    });
+  }
+  if (path === '/api/tickets/put') {
+    const body = JSON.parse(String(init?.body)) as { id: string; data: string };
+    server.files[body.id] = { mime: 'application/pdf', size: 3, data: body.data };
+    return ok({ ok: true });
+  }
+  if (path === '/api/tickets/get') {
+    const body = JSON.parse(String(init?.body)) as { ticketIds?: string[] };
+    const tickets = (body.ticketIds ?? [])
+      .filter((id) => server.files[id])
+      .map((id) => ({ id, ...server.files[id] }));
+    return ok({ tickets, pending: [], missing: [] });
   }
   throw new Error(`假後端不認得 ${path}`);
 }
@@ -59,7 +85,7 @@ const raster = {
   mime: 'image/jpeg',
 };
 
-/** 造一趟有行程項／支出／照片／清單的旅行，回五個 id */
+/** 造一趟有行程項／支出／照片／清單／門票的旅行，回六個 id */
 async function seeded() {
   const tripId = await createTrip(tripSeed);
   const itemId = await createDayItem({ tripId, date: '2026-11-02', kind: 'food', title: '拉麵', order: 10 });
@@ -74,14 +100,24 @@ async function seeded() {
   });
   const [photoId] = await addPhotos([{ tripId, dayItemId: itemId, raster, source: 'device' }]);
   const checkId = await createCheckItem(tripId, '帶護照');
-  return { tripId, itemId, expenseId, photoId, checkId };
+  const [ticketId] = await addTickets([
+    { tripId, name: '登機證.pdf', mime: 'application/pdf', kind: 'pdf', blob: new Blob(['PDF'], { type: 'application/pdf' }) },
+  ]);
+  return { tripId, itemId, expenseId, photoId, checkId, ticketId };
 }
 
 /** 把一份「伺服器的基準檔」擺成遠端樣子：只有列，沒有照片 base64 */
-function remoteBase(rows: { trips?: unknown[]; dayItems?: unknown[]; expenses?: unknown[]; checkItems?: unknown[]; tombstones?: unknown[] }) {
+function remoteBase(rows: {
+  trips?: unknown[];
+  dayItems?: unknown[];
+  expenses?: unknown[];
+  checkItems?: unknown[];
+  tickets?: unknown[];
+  tombstones?: unknown[];
+}) {
   server.base = {
     format: 'triplog-backup',
-    version: 1,
+    version: rows.tickets?.length ? 3 : 1,
     exportedAt: new Date().toISOString(),
     trips: [],
     dayItems: [],
@@ -89,6 +125,7 @@ function remoteBase(rows: { trips?: unknown[]; dayItems?: unknown[]; expenses?: 
     categories: [],
     photos: [],
     checkItems: [],
+    tickets: [],
     meta: [],
     tombstones: [],
     ...rows,
@@ -101,6 +138,7 @@ beforeEach(async () => {
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => route(url, init)));
   server.base = null;
   server.pushes.length = 0;
+  server.files = {};
   await db.delete();
   await db.open();
   await db.categories.bulkPut(
@@ -114,13 +152,14 @@ describe('同步套用刪除記號', () => {
     remoteBase({ tombstones: [{ id: tripId, kind: 'trips', deletedAt: stamp() }] });
 
     const r = await pullFromServer(cfg);
-    // 記號只寫了旅行那一筆，但連動要把行程項、支出、照片與清單一起算進去
-    expect(r.deleted).toBe(5);
+    // 記號只寫了旅行那一筆，但連動要把行程項、支出、照片、清單與門票一起算進去
+    expect(r.deleted).toBe(6);
     expect(await db.trips.count()).toBe(0);
     expect(await db.dayItems.count()).toBe(0);
     expect(await db.expenses.count()).toBe(0);
     expect(await db.photos.count()).toBe(0);
     expect(await db.checkItems.count()).toBe(0);
+    expect(await db.tickets.count()).toBe(0);
     // 記號本身要落地：之後每次推送都帶著它，別人才不會又長回來
     expect((await db.tombstones.toArray()).map((m) => m.id)).toEqual([tripId]);
   });
@@ -151,6 +190,79 @@ describe('同步套用刪除記號', () => {
     const r = await pullFromServer(cfg);
     expect(r.deleted).toBe(1);
     expect((await db.checkItems.where('tripId').equals(tripId).primaryKeys()).map(String)).toEqual([keepId]);
+  });
+
+  it('遠端單筆門票記號只刪那一張，同一趟的其他票照留', async () => {
+    const { tripId, ticketId } = await seeded();
+    const [keepId] = await addTickets([
+      { tripId, name: '入場券.png', mime: 'image/png', kind: 'image', blob: new Blob(['png'], { type: 'image/png' }) },
+    ]);
+    remoteBase({ tombstones: [{ id: ticketId, kind: 'tickets', deletedAt: stamp() }] });
+
+    const r = await pullFromServer(cfg);
+    expect(r.deleted).toBe(1);
+    expect((await db.tickets.where('tripId').equals(tripId).primaryKeys()).map(String)).toEqual([keepId]);
+  });
+
+  it('推同步只帶門票 metadata；檔案另外送，第二次不重傳', async () => {
+    const { tripId, ticketId } = await seeded();
+    remoteBase({ trips: [{ ...tripSeed, id: tripId, updatedAt: stamp(9) }] });
+
+    const first = await syncNow(cfg);
+    expect(first.pushed.tickets).toBe(1);
+    expect(first.ticketsUploaded).toBe(1);
+    const pushed = server.pushes[server.pushes.length - 1];
+    expect(pushed?.tickets).toHaveLength(1);
+    // 基準檔裡不能有檔案本體，PDF 一多會撐爆 32 MB 上限
+    expect(pushed?.tickets[0].data).toBeUndefined();
+    expect(server.files[ticketId]?.data).toMatch(/^data:application\/pdf;base64,/);
+
+    const second = await syncNow(cfg);
+    expect(second.ticketsUploaded).toBe(0);
+  });
+
+  it('新裝置先拿到 metadata，再從 /api/tickets/get 把檔案補齊', async () => {
+    remoteBase({
+      trips: [{ ...tripSeed, id: 'trip_remote', updatedAt: stamp() }],
+      tickets: [
+        {
+          id: 'ticket_remote', tripId: 'trip_remote', name: '登機證.pdf', mime: 'application/pdf', kind: 'pdf',
+          size: 3, createdAt: stamp(2), updatedAt: stamp(),
+        },
+      ],
+    });
+    server.files.ticket_remote = { mime: 'application/pdf', size: 3, data: 'data:application/pdf;base64,UERG' };
+
+    const r = await pullFromServer(cfg);
+    expect(r.pulled.tickets).toBe(1);
+    expect(r.ticketsDownloaded).toBe(1);
+    const row = await db.tickets.get('ticket_remote');
+    expect(await row?.blob.text()).toBe('PDF');
+    expect(row?.size).toBe(3);
+  });
+
+  it('伺服器還沒有檔案時先留 metadata 空殼，下次同步再補', async () => {
+    remoteBase({
+      trips: [{ ...tripSeed, id: 'trip_remote', updatedAt: stamp() }],
+      tickets: [
+        {
+          id: 'ticket_remote', tripId: 'trip_remote', name: '登機證.pdf', mime: 'application/pdf', kind: 'pdf',
+          size: 3, createdAt: stamp(2), updatedAt: stamp(),
+        },
+      ],
+    });
+
+    const r = await pullFromServer(cfg);
+    expect(r.ticketsDownloaded).toBe(0);
+    const row = await db.tickets.get('ticket_remote');
+    expect(row?.name).toBe('登機證.pdf');
+    expect(row?.blob.size).toBe(0); // UI 會顯示「尚未下載」
+
+    // 另一台後來把檔案補上，下一次拉取就補齊
+    server.files.ticket_remote = { mime: 'application/pdf', size: 3, data: 'data:application/pdf;base64,UERG' };
+    const again = await pullFromServer(cfg);
+    expect(again.ticketsDownloaded).toBe(1);
+    expect(await (await db.tickets.get('ticket_remote'))?.blob.text()).toBe('PDF');
   });
 
   it('遠端「沒有這一筆」不等於要刪：本機資料照留', async () => {

@@ -167,6 +167,7 @@ export const en: Dict = {
   'detail.left': '{amt} left',
   'detail.itemsTile': 'Itinerary items',
   'detail.expensesTile': 'Expenses',
+  'detail.ticketsTile': 'E-tickets',
   'detail.perDayTile': 'Daily average',
   'detail.maxDayTile': 'Biggest day',
   'detail.addExpense': '＋ Add expense',
@@ -326,6 +327,35 @@ export const en: Dict = {
   'item.unlinked': 'not linked to an item',
 
   /* -------------------------------------------------------- checklist */
+  /* ------------------------------------------------------------ tickets */
+  'tab.tickets': 'Tickets',
+  'ticket.title': 'E-tickets',
+  'ticket.description': 'Keep boarding passes, train tickets and admission passes with this trip. Images are compressed, PDFs are kept as-is, and both sync across devices once signed in.',
+  'ticket.add': 'Add tickets',
+  'ticket.busy': 'Processing… {done}/{total}',
+  'ticket.count': '{n} of {max}',
+  'ticket.limit': 'Up to {n} tickets per trip — remove a few first.',
+  'ticket.limitHint': 'Max {n}',
+  'ticket.formats': 'Images and PDFs; PDF up to 10 MB each (source images up to 25 MB).',
+  'ticket.emptyTitle': 'No e-tickets yet',
+  'ticket.emptyBody': 'Store boarding passes, train tickets and attraction passes here so you do not have to dig through your inbox later.',
+  'ticket.added': 'Added {n?ticket|tickets}',
+  'ticket.addFailed': '{n?file|files} could not be added (unsupported or too large)',
+  'ticket.deleted': 'Ticket deleted',
+  'ticket.deleteQ': 'Delete “{name}”?',
+  'ticket.deleteAria': 'Delete “{name}”',
+  'ticket.open': 'Open',
+  'ticket.openAria': 'Open “{name}”',
+  'ticket.download': 'Download',
+  'ticket.downloadAria': 'Download “{name}”',
+  'ticket.pending': 'Not downloaded yet',
+  'ticket.notDownloaded': 'The file has not reached this device yet. Sync while online and try again.',
+  'ticket.openFailed': 'That file could not be opened.',
+  'ticket.pdf': 'PDF',
+  'ticket.image': 'Image',
+  'ticket.saveFailed': 'The ticket could not be saved; the device may be out of space.',
+
+  /* -------------------------------------------------------- checklist */
   'tab.checklist': 'Checklist',
   'checklist.title': 'Before and during the trip',
   'checklist.description': 'Keep luggage, tickets and to-dos with this trip. Completion syncs too.',
@@ -444,7 +474,7 @@ export const en: Dict = {
   /* -------------------------------------------------------------- settings */
   'settings.title': 'Settings',
   'settings.counts':
-    '{trips?trip|trips} · {items?itinerary item|itinerary items} · {expenses?expense|expenses} · {photos?photo|photos} — all stored in this browser on this device.',
+    '{trips?trip|trips} · {items?itinerary item|itinerary items} · {expenses?expense|expenses} · {photos?photo|photos} · {tickets?ticket|tickets} — all stored in this browser on this device.',
   'settings.appearance': 'Appearance',
   'settings.theme': 'Theme',
   'settings.themeSystem': 'System',
@@ -485,7 +515,7 @@ export const en: Dict = {
   'settings.importReplace': 'Replace (clear existing data first)',
   'settings.importModeAria': 'Import mode',
   'settings.pickBackup': 'Choose backup file',
-  'settings.imported': 'Imported {trips?trip|trips}, {items?item|items}, {expenses?expense|expenses}',
+  'settings.imported': 'Imported {trips?trip|trips}, {items?item|items}, {expenses?expense|expenses}, {tickets?ticket|tickets}',
   'settings.importFailed': 'Import failed',
   'settings.demo': 'Sample data',
   'settings.demoBody':

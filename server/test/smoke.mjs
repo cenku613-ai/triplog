@@ -113,7 +113,7 @@ const bigData = 'data:image/jpeg;base64,' + 'A'.repeat(4096);
 function fixture() {
   return {
     format: 'triplog-backup',
-    version: 2,
+    version: 3,
     exportedAt: iso(1),
     trips: [
       { id: 'trip_a', name: 'Kyoto', startDate: '2026-03-01', endDate: '2026-03-04', baseCurrency: 'TWD', budget: 30000, color: '#0f766e', companions: ['Me', 'Ana'], archived: false, createdAt: iso(0), updatedAt: iso(0) },
@@ -136,6 +136,9 @@ function fixture() {
       { id: 'check_a2', tripId: 'trip_a', text: 'Buy tickets', done: false, order: 20, createdAt: iso(0), updatedAt: iso(0) },
       { id: 'check_a1', tripId: 'trip_a', text: 'Pack passport', done: true, order: 10, createdAt: iso(0), updatedAt: iso(0) },
       { id: 'check_b1', tripId: 'trip_b', text: 'Other trip', done: false, order: 10, createdAt: iso(0), updatedAt: iso(0) },
+    ],
+    tickets: [
+      { id: 'ticket_a1', tripId: 'trip_a', name: 'Boarding pass.pdf', mime: 'application/pdf', kind: 'pdf', size: 8, createdAt: iso(0), updatedAt: iso(0) },
     ],
     meta: [{ key: 'rates', value: { 'TWD>JPY': 0.21 } }],
   };
@@ -187,8 +190,11 @@ await check('GET /api/base 回基準（照片無 base64）', async () => {
   assert.equal(r.json.base.photos[0].data, undefined);
   assert.ok(r.json.base.photoBytes > 1000);
   assert.equal(r.json.base.checkItems.length, 3);
+  assert.equal(r.json.base.tickets.length, 1);
+  assert.equal(r.json.base.tickets[0].data, undefined, '門票檔案不進基準檔，只留 metadata');
   assert.equal(r.json.counts.trip_a.items, 1);
   assert.equal(r.json.counts.trip_a.checkItems, 2);
+  assert.equal(r.json.counts.trip_a.tickets, 1);
 });
 await check('GET /api/trips 列表與計數', async () => {
   const r = await api('/api/trips');
@@ -202,13 +208,17 @@ await check('GET /api/trips/:id 明細', async () => {
   assert.equal(r.json.items.length, 1);
   assert.equal(r.json.expenses.length, 1);
   assert.deepEqual(r.json.checkItems.map((c) => c.id), ['check_a1', 'check_a2']);
+  assert.deepEqual(r.json.tickets.map((x) => x.id), ['ticket_a1']);
+  assert.equal(r.json.tickets[0].data, undefined);
   assert.equal(r.json.photos[0].artist, 'Someone');
 });
-await check('GET /api/trips/:id/export 含照片', async () => {
+await check('GET /api/trips/:id/export 含照片與門票 metadata', async () => {
   const r = await api('/api/trips/trip_a/export');
   assert.equal(r.json.backup.photos[0].data.length, bigData.length);
-  assert.equal(r.json.backup.version, 2);
+  assert.equal(r.json.backup.version, 3);
   assert.deepEqual(r.json.backup.checkItems.map((c) => c.id), ['check_a1', 'check_a2']);
+  assert.deepEqual(r.json.backup.tickets.map((x) => x.id), ['ticket_a1']);
+  assert.equal(r.json.backup.tickets[0].data, undefined, '單趟匯出也不該把檔案本體塞進去');
 });
 await check('GET /api/summary 統計', async () => {
   const r = await api('/api/summary?tripId=trip_a');
@@ -286,6 +296,7 @@ const doomed = {
   categories: [],
   photos: [],
   checkItems: [{ id: 'check_d1', tripId: 'trip_d1', text: 'Pack', done: false, order: 10, createdAt: iso(0), updatedAt: iso(0) }],
+  tickets: [{ id: 'ticket_d1', tripId: 'trip_d1', name: 'Doomed.pdf', mime: 'application/pdf', kind: 'pdf', size: 8, createdAt: iso(0), updatedAt: iso(0) }],
   meta: [],
 };
 
@@ -305,6 +316,7 @@ await check('推送帶著記號時，基準檔把那趟連同底下的列一起�
   assert.equal(b.dayItems.some((i) => i.id === 'item_d1'), false, '記號要往下連動：行程項也跟著消失');
   assert.equal(b.expenses.some((e) => e.id === 'exp_d1'), false, '支出也跟著');
   assert.equal(b.checkItems.some((c) => c.id === 'check_d1'), false, '勾選清單也跟著');
+  assert.equal(b.tickets.some((x) => x.id === 'ticket_d1'), false, '門票也跟著');
   assert.ok(b.tombstones.some((m) => m.id === 'trip_d1' && m.kind === 'trips'), '記號本身要留在基準裡，下一台推上來才壓得住');
 });
 await check('另一端推上來的舊並集，不會把刪掉的那趟復活', async () => {
@@ -316,6 +328,7 @@ await check('另一端推上來的舊並集，不會把刪掉的那趟復活', a
   assert.equal(base.json.base.trips.some((t) => t.id === 'trip_d1'), false, '舊快照又把那一趟帶回來了');
   assert.equal(base.json.base.expenses.some((e) => e.id === 'exp_d1'), false);
   assert.equal(base.json.base.checkItems.some((c) => c.id === 'check_d1'), false);
+  assert.equal(base.json.base.tickets.some((x) => x.id === 'ticket_d1'), false, '舊快照也不能把門票帶回來');
   assert.equal((await api('/api/trips/trip_d1')).status, 404, '單趟讀取也要跟著看不見');
 });
 await check('沒送 kind 時由 id 前綴推（舊客戶端只送 id）', async () => {
@@ -340,6 +353,25 @@ await check('清單記號可由 check_ 前綴補 kind，只刪指定事項', asy
   const base = (await api('/api/base')).json.base;
   assert.deepEqual(base.checkItems.filter((c) => c.tripId === 'trip_check').map((c) => c.id), ['check_keep']);
   assert.equal(base.tombstones.find((m) => m.id === 'check_drop')?.kind, 'checkItems');
+});
+await check('門票記號可由 ticket_ 前綴補 kind，只刪指定那一張', async () => {
+  const body = {
+    format: 'triplog-backup', version: 3, exportedAt: iso(1),
+    trips: [{ id: 'trip_ticket', name: 'Tickets', startDate: '2026-06-01', endDate: '2026-06-02', baseCurrency: 'TWD', archived: true, createdAt: iso(0), updatedAt: iso(0) }],
+    tickets: [
+      { id: 'ticket_keep', tripId: 'trip_ticket', name: 'Keep.pdf', mime: 'application/pdf', kind: 'pdf', size: 8, createdAt: iso(0), updatedAt: iso(0) },
+      { id: 'ticket_drop', tripId: 'trip_ticket', name: 'Drop.pdf', mime: 'application/pdf', kind: 'pdf', size: 8, createdAt: iso(0), updatedAt: iso(0) },
+    ],
+  };
+  assert.equal((await api('/api/backup', { method: 'POST', body })).status, 200);
+  const r = await api('/api/sync', { method: 'POST', body: { trips: [], tombstones: [{ id: 'ticket_drop', deletedAt: fresh(1) }] } });
+  assert.equal(r.status, 200, r.text);
+  const base = (await api('/api/base')).json.base;
+  assert.deepEqual(base.tickets.filter((x) => x.tripId === 'trip_ticket').map((x) => x.id), ['ticket_keep']);
+  assert.equal(base.tombstones.find((m) => m.id === 'ticket_drop')?.kind, 'tickets');
+  // 被刪的那張連檔案也送不進來（metadata 不在基準檔裡，put 會回 409）
+  const put = await api('/api/tickets/put', { method: 'POST', body: { id: 'ticket_drop', data: 'data:application/pdf;base64,JVBERi0xLjQ=' } });
+  assert.equal(put.status, 409, put.text);
 });
 await check('髒記號（缺 id、時間看不懂、推不出表名）丟掉，也不影響好的那幾筆', async () => {
   const r = await api('/api/sync', {
@@ -428,6 +460,41 @@ await check('超過大小上限的照片會被裁（只留 metadata）', async (
   assert.ok(r.json.trimmedPhotos >= 1, `trimmed=${r.json.trimmedPhotos}`);
 });
 
+console.log('\n— 電子門票檔案');
+await check('檔案還沒送上去：status 講 pending，get 不會吐空的東西', async () => {
+  const st = await api('/api/tickets/status', { method: 'POST', body: { ticketIds: ['ticket_a1', 'ticket_nope'] } });
+  assert.equal(st.status, 200);
+  assert.deepEqual(st.json.pending, ['ticket_a1']);
+  assert.deepEqual(st.json.missing, ['ticket_nope']);
+  const got = await api('/api/tickets/get', { method: 'POST', body: { ticketIds: ['ticket_a1'] } });
+  assert.deepEqual(got.json.tickets, []);
+  assert.deepEqual(got.json.pending, ['ticket_a1']);
+});
+await check('門票檔案要等 metadata 進了基準檔才收（沒有 metadata → 409）', async () => {
+  const r = await api('/api/tickets/put', { method: 'POST', body: { id: 'ticket_nope', data: 'data:application/pdf;base64,JVBERi0xLjQ=' } });
+  assert.equal(r.status, 409, r.text);
+});
+await check('data URL 的 mime 要跟 metadata 對上，不然 400', async () => {
+  const r = await api('/api/tickets/put', { method: 'POST', body: { id: 'ticket_a1', data: 'data:image/png;base64,JVBERi0xLjQ=' } });
+  assert.equal(r.status, 400, r.text);
+  assert.match(r.json.error, /application\/pdf/);
+});
+await check('POST /api/tickets/put → status 說有了 → get 拿得回同一份 bytes', async () => {
+  const data = 'data:application/pdf;base64,' + Buffer.from('%PDF-1.4').toString('base64');
+  const put = await api('/api/tickets/put', { method: 'POST', body: { id: 'ticket_a1', data } });
+  assert.equal(put.status, 200, put.text);
+  assert.equal(put.json.bytes, 8);
+  const st = await api('/api/tickets/status', { method: 'POST', body: { ticketIds: ['ticket_a1'] } });
+  assert.deepEqual(st.json.have, ['ticket_a1']);
+  const got = await api('/api/tickets/get', { method: 'POST', body: { ticketIds: ['ticket_a1'] } });
+  assert.equal(got.json.tickets.length, 1);
+  assert.equal(got.json.tickets[0].data, data);
+  assert.equal(got.json.tickets[0].mime, 'application/pdf');
+  // tickets/get 是讀：只讀金鑰也拉得動；put 才是寫，會被擋
+  assert.equal((await api('/api/tickets/get', { key: READ, method: 'POST', body: { ticketIds: ['ticket_a1'] } })).status, 200);
+  assert.equal((await api('/api/tickets/put', { key: READ, method: 'POST', body: { id: 'ticket_a1', data } })).status, 403);
+});
+
 console.log('\n— 金鑰分級');
 await check('read key 讀得到', async () => {
   const r = await api('/api/base', { key: READ });
@@ -485,6 +552,7 @@ await check('GET /api/share/:token 只回這一趟，也不帶照片內容', asy
   assert.equal(r.json.totals.checkItemsDone, 1);
   assert.ok(r.json.categories.some((c) => c.id === 'cat-transport'), '同行者要知道分類叫什麼');
   assert.equal(r.json.photos, undefined, '回應裡不該出現照片欄位');
+  assert.equal(r.json.tickets, undefined, '門票可能帶著個人 QR，分享連結不給');
   beforeShared = { expenses: r.json.expenses.length, base: r.json.totals.baseAmount };
 });
 await check('分類清單送得完整：內建的讓同行者選得到，沒用過的自訂分類不外送', async () => {

@@ -6,6 +6,7 @@ import type {
   Expense,
   MetaEntry,
   Photo,
+  Ticket,
   Tombstone,
   Trip,
 } from './types';
@@ -21,7 +22,9 @@ export class TripLogDB extends Dexie {
   meta!: Table<MetaEntry, string>;
   photos!: Table<Photo, string>;
   checkItems!: Table<ChecklistItem, string>;
-  /** 刪除記號：id 是「被刪掉的那一列」的 id，跨表唯一（前綴 trip_/item_/exp_/photo_/check_ 已分開） */
+  /** 電子門票：圖片與 PDF 都以 Blob 留在本機，主快照只同步 metadata */
+  tickets!: Table<Ticket, string>;
+  /** 刪除記號：id 是「被刪掉的那一列」的 id，跨表唯一（前綴 trip_/item_/exp_/photo_/check_/ticket_ 已分開） */
   tombstones!: Table<Tombstone, string>;
   /** 自己記一份名字：切換帳號時要知道現在開的是誰的庫，不去依賴 Dexie 內部的 name 欄位 */
   readonly dbName: string;
@@ -48,6 +51,10 @@ export class TripLogDB extends Dexie {
     // v4：每趟旅行自己的勾選清單。與日期無關，所以不塞進行程項表。
     this.version(4).stores({
       checkItems: 'id, tripId, [tripId+order], updatedAt',
+    });
+    // v5：電子門票。Blob 不進索引；tripId 用來列出一趟的全部票券。
+    this.version(5).stores({
+      tickets: 'id, tripId, createdAt',
     });
   }
 }
@@ -110,7 +117,7 @@ export function bootstrap(): Promise<void> {
       }
       await db.meta.put({
         key: 'app',
-        value: { schemaVersion: 4, installedAt: new Date().toISOString() },
+        value: { schemaVersion: 5, installedAt: new Date().toISOString() },
       });
     })().catch((err) => {
       bootstrapped.delete(name);
@@ -128,7 +135,7 @@ export function forgetBootstrap(name?: string): void {
 }
 
 function allTables(d: TripLogDB) {
-  return [d.trips, d.dayItems, d.expenses, d.categories, d.meta, d.photos, d.checkItems, d.tombstones];
+  return [d.trips, d.dayItems, d.expenses, d.categories, d.meta, d.photos, d.checkItems, d.tickets, d.tombstones];
 }
 
 /** 舊庫被誰接走的標記：同一份「制度前的資料」只認領一次 */
@@ -147,19 +154,20 @@ export const CLAIMED_KEY = 'claimedBy';
  */
 async function copyLegacyInto(target: TripLogDB, legacy: TripLogDB, userId: string): Promise<number> {
   if (target === legacy) return 0;
-  if ((await target.trips.count()) + (await target.expenses.count()) + (await target.checkItems.count()) > 0) return 0;
+  if ((await target.trips.count()) + (await target.expenses.count()) + (await target.checkItems.count()) + (await target.tickets.count()) > 0) return 0;
   if (await legacy.meta.get(CLAIMED_KEY)) return 0;
-  const [trips, dayItems, expenses, categories, photos, checkItems, meta, tombstones] = await Promise.all([
+  const [trips, dayItems, expenses, categories, photos, checkItems, tickets, meta, tombstones] = await Promise.all([
     legacy.trips.toArray(),
     legacy.dayItems.toArray(),
     legacy.expenses.toArray(),
     legacy.categories.toArray(),
     legacy.photos.toArray(),
     legacy.checkItems.toArray(),
+    legacy.tickets.toArray(),
     legacy.meta.toArray(),
     legacy.tombstones.toArray(),
   ]);
-  const moved = trips.length + dayItems.length + expenses.length + photos.length + checkItems.length;
+  const moved = trips.length + dayItems.length + expenses.length + photos.length + checkItems.length + tickets.length;
   if (!moved) return 0;
   await target.transaction('rw', allTables(target), async () => {
     if (categories.length) await target.categories.bulkPut(categories);
@@ -170,6 +178,7 @@ async function copyLegacyInto(target: TripLogDB, legacy: TripLogDB, userId: stri
     if (expenses.length) await target.expenses.bulkPut(expenses);
     if (photos.length) await target.photos.bulkPut(photos);
     if (checkItems.length) await target.checkItems.bulkPut(checkItems);
+    if (tickets.length) await target.tickets.bulkPut(tickets);
     // 刪除記號也要搬過去：它們指的列本來就不在搬移清單裡，留下的用意只有一個——
     // 新帳號第一次推送時別把使用者在舊庫刪掉的東西又帶回伺服器。
     if (tombstones.length) await target.tombstones.bulkPut(tombstones);

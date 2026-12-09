@@ -40,9 +40,10 @@ export function SettingsPage() {
       items: await db.dayItems.count(),
       expenses: await db.expenses.count(),
       photos: await db.photos.count(),
+      tickets: await db.tickets.count(),
     }),
     [],
-    { trips: 0, items: 0, expenses: 0, photos: 0 },
+    { trips: 0, items: 0, expenses: 0, photos: 0, tickets: 0 },
   );
   const [newCat, setNewCat] = useState('');
   const [editing, setEditing] = useState<string | null>(null);
@@ -74,6 +75,7 @@ export function SettingsPage() {
           items: res.items,
           expenses: res.expenses,
           photos: res.photos,
+          tickets: res.tickets,
         }),
       );
     } catch (err) {

@@ -2,12 +2,14 @@ import { db, newId, now } from './db';
 import type {
   BackupFile,
   BackupPhoto,
+  BackupTicket,
   Category,
   ChecklistItem,
   DayItem,
   Expense,
   Photo,
   RateMap,
+  Ticket,
   TombKind,
   Trip,
 } from './types';
@@ -52,25 +54,27 @@ export async function updateTrip(id: string, patch: Partial<Trip>): Promise<void
 }
 
 /**
- * 刪掉一趟旅行，連同它底下的行程項、支出、照片與勾選清單。
- * 五張表都要記刪除記號：只有旅行記號的話，另一端推上來的並集仍會把那些列帶回來，
+ * 刪掉一趟旅行，連同它底下的行程項、支出、照片、勾選清單與電子門票。
+ * 六張表都要記刪除記號：只有旅行記號的話，另一端推上來的並集仍會把那些列帶回來，
  * 變成「旅行不見了但它的支出又長出來」這種最難解釋的狀態。
  */
 export async function deleteTrip(id: string): Promise<void> {
   await db.transaction(
     'rw',
-    [db.trips, db.dayItems, db.expenses, db.photos, db.checkItems, db.tombstones],
+    [db.trips, db.dayItems, db.expenses, db.photos, db.checkItems, db.tickets, db.tombstones],
     async () => {
-      const [itemIds, expenseIds, photoIds, checkIds] = await Promise.all([
+      const [itemIds, expenseIds, photoIds, checkIds, ticketIds] = await Promise.all([
         db.dayItems.where('tripId').equals(id).primaryKeys(),
         db.expenses.where('tripId').equals(id).primaryKeys(),
         db.photos.where('tripId').equals(id).primaryKeys(),
         db.checkItems.where('tripId').equals(id).primaryKeys(),
+        db.tickets.where('tripId').equals(id).primaryKeys(),
       ]);
       await db.dayItems.where('tripId').equals(id).delete();
       await db.expenses.where('tripId').equals(id).delete();
       await db.photos.where('tripId').equals(id).delete();
       await db.checkItems.where('tripId').equals(id).delete();
+      await db.tickets.where('tripId').equals(id).delete();
       await db.trips.delete(id);
       await markDeleted([
         { id, kind: 'trips' },
@@ -78,6 +82,7 @@ export async function deleteTrip(id: string): Promise<void> {
         ...expenseIds.map((e) => ({ id: String(e), kind: 'expenses' as const })),
         ...photoIds.map((p) => ({ id: String(p), kind: 'photos' as const })),
         ...checkIds.map((c) => ({ id: String(c), kind: 'checkItems' as const })),
+        ...ticketIds.map((t) => ({ id: String(t), kind: 'tickets' as const })),
       ]);
     },
   );
@@ -210,6 +215,65 @@ export async function photosByItem(tripId: string): Promise<Map<string, Photo[]>
   }
   for (const arr of map.values()) arr.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   return map;
+}
+
+/* --------------------------------------------------------------- tickets */
+
+/** 檔名只留顯示用的字元：路徑分隔與控制字元不該跟著進到備份檔 */
+function ticketName(name: string): string {
+  const clean = String(name ?? '')
+    .replace(/[\u0000-\u001f\u007f/\\]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return (clean || '門票').slice(0, 120);
+}
+
+export type TicketInput = {
+  tripId: string;
+  name: string;
+  mime: string;
+  kind: Ticket['kind'];
+  blob: Blob;
+};
+
+/** 存一份（或一批）門票，回傳新的 id；先建 metadata，檔案同步時再單獨搬 */
+export async function addTickets(inputs: TicketInput[]): Promise<string[]> {
+  if (inputs.length === 0) return [];
+  const startedAt = Date.now();
+  const rows: Ticket[] = inputs.map((input, i) => {
+    const ts = new Date(startedAt + i).toISOString();
+    return {
+      id: newId('ticket'),
+      tripId: input.tripId,
+      name: ticketName(input.name),
+      mime: input.mime,
+      kind: input.kind,
+      size: input.blob.size,
+      blob: input.blob,
+      createdAt: ts,
+      updatedAt: ts,
+    };
+  });
+  await db.transaction('rw', db.tickets, async () => {
+    await db.tickets.bulkAdd(rows);
+  });
+  return rows.map((r) => r.id);
+}
+
+/** 刪門票：Blob 跟著列一起清掉，記號讓它不會被別台帶回來 */
+export async function removeTickets(ids: string[]): Promise<void> {
+  if (ids.length === 0) return;
+  await db.transaction('rw', [db.tickets, db.tombstones], async () => {
+    await db.tickets.bulkDelete(ids);
+    await markDeleted(ids.map((id) => ({ id, kind: 'tickets' as const })));
+  });
+}
+
+export async function listTicketsOfTrip(tripId: string): Promise<Ticket[]> {
+  const rows = await db.tickets.where('tripId').equals(tripId).toArray();
+  return rows.sort(
+    (a, b) => a.createdAt.localeCompare(b.createdAt) || a.name.localeCompare(b.name),
+  );
 }
 
 /* ----------------------------------------------------------- checklists */
@@ -461,9 +525,15 @@ export async function setMeta<T>(key: string, value: T): Promise<void> {
  * 匯出備份。
  * `excludePhotos` 給同步用：基準檔每次都要整個送出去，60 張照片的 base64
  * 會讓請求膨到幾 MB，所以照片改由 `/api/photos` 單獨按需下載。
+ *
+ * `ticketMetadataOnly` 也給同步用：門票檔案可能是十幾 MB 的 PDF，
+ * 塞進基準檔會直接撞上 32 MB 上限；同步只帶名單，檔案走 `/api/tickets/*`。
+ * 手動匯出的備份預設仍含檔案，換裝置或重設前那一份才是完整的。
  */
-export async function exportBackup(opts: { excludePhotos?: boolean } = {}): Promise<BackupFile> {
-  const [trips, dayItems, expenses, categories, metaRows, photoRows, checkItems, tombstones] = await Promise.all([
+export async function exportBackup(
+  opts: { excludePhotos?: boolean; ticketMetadataOnly?: boolean } = {},
+): Promise<BackupFile> {
+  const [trips, dayItems, expenses, categories, metaRows, photoRows, checkItems, ticketRows, tombstones] = await Promise.all([
     db.trips.toArray(),
     db.dayItems.toArray(),
     db.expenses.toArray(),
@@ -471,6 +541,7 @@ export async function exportBackup(opts: { excludePhotos?: boolean } = {}): Prom
     db.meta.toArray(),
     opts.excludePhotos ? Promise.resolve([] as Photo[]) : db.photos.toArray(),
     db.checkItems.toArray(),
+    db.tickets.toArray(),
     db.tombstones.toArray(),
   ]);
   // Blob 進不了 JSON，逐張轉 base64。照片多時會慢幾秒，但只在按匯出時跑一次。
@@ -483,9 +554,14 @@ export async function exportBackup(opts: { excludePhotos?: boolean } = {}): Prom
       thumbData: await blobToDataUrl(thumb),
     });
   }
+  const tickets: BackupTicket[] = [];
+  for (const t of ticketRows) {
+    const { blob, ...rest } = t;
+    tickets.push(opts.ticketMetadataOnly ? rest : { ...rest, data: await blobToDataUrl(blob) });
+  }
   return {
     format: 'triplog-backup',
-    version: photos.length ? 2 : 1,
+    version: tickets.length ? 3 : photos.length ? 2 : 1,
     exportedAt: now(),
     trips,
     dayItems,
@@ -493,6 +569,7 @@ export async function exportBackup(opts: { excludePhotos?: boolean } = {}): Prom
     categories,
     photos,
     checkItems,
+    tickets,
     // 記號要跟著每次匯出走（同步推的也是這份），否則另一端下次推並集就又長回來
     tombstones,
     meta: metaRows.filter((m) => m.key !== 'app'),
@@ -503,6 +580,15 @@ export async function exportBackup(opts: { excludePhotos?: boolean } = {}): Prom
 function photoFromBackup(p: BackupPhoto): Photo {
   const { data, thumbData, ...rest } = p;
   return { ...rest, blob: dataUrlToBlob(data ?? ''), thumb: dataUrlToBlob(thumbData ?? '') };
+}
+
+/**
+ * 備份檔里的門票 → 本機 Ticket。metadata-only 的同步快照沒有 data，
+ * 先放一個空 Blob 佔位，讓清單看得到「尚未下載」，檔案端點補上後再換掉。
+ */
+function ticketFromBackup(t: BackupTicket): Ticket {
+  const { data, ...rest } = t;
+  return { ...rest, blob: data ? dataUrlToBlob(data) : new Blob([], { type: t.mime }) };
 }
 export function parseBackup(text: string): BackupFile {
   const data = JSON.parse(text) as BackupFile;
@@ -525,11 +611,11 @@ export type ImportMode = 'merge' | 'replace';
 export async function importBackup(
   data: BackupFile,
   mode: ImportMode,
-): Promise<{ trips: number; expenses: number; items: number; photos: number; checkItems: number }> {
-  const counts = { trips: 0, expenses: 0, items: 0, photos: 0, checkItems: 0 };
+): Promise<{ trips: number; expenses: number; items: number; photos: number; checkItems: number; tickets: number }> {
+  const counts = { trips: 0, expenses: 0, items: 0, photos: 0, checkItems: 0, tickets: 0 };
   await db.transaction(
     'rw',
-    [db.trips, db.dayItems, db.expenses, db.categories, db.meta, db.photos, db.checkItems, db.tombstones],
+    [db.trips, db.dayItems, db.expenses, db.categories, db.meta, db.photos, db.checkItems, db.tickets, db.tombstones],
     async () => {
       const markers = data.tombstones ?? [];
       // 本機那些記號也要算進來（merge 模式）：它們代表這台已經刪掉、而舊檔還不知道的事
@@ -542,11 +628,13 @@ export async function importBackup(
       let expenses = clean.expenses ?? [];
       let photos = (clean.photos ?? []).map(photoFromBackup);
       let checkItems = clean.checkItems ?? [];
+      let tickets = (clean.tickets ?? []).map(ticketFromBackup);
       counts.trips = trips.length;
       counts.items = dayItems.length;
       counts.expenses = expenses.length;
       counts.photos = photos.length;
       counts.checkItems = checkItems.length;
+      counts.tickets = tickets.length;
       if (mode === 'replace') {
         await Promise.all([
           db.trips.clear(),
@@ -554,6 +642,7 @@ export async function importBackup(
           db.expenses.clear(),
           db.photos.clear(),
           db.checkItems.clear(),
+          db.tickets.clear(),
           db.categories.clear(),
           db.tombstones.clear(),
           db.meta.where('key')
@@ -576,12 +665,15 @@ export async function importBackup(
         photos = photos.filter((p) => !knownPhotos.has(p.id));
         const knownChecks = new Set((await db.checkItems.toArray()).map((c) => c.id));
         checkItems = checkItems.filter((c) => !knownChecks.has(c.id));
+        const knownTickets = new Set((await db.tickets.toArray()).map((t) => t.id));
+        tickets = tickets.filter((t) => !knownTickets.has(t.id));
       }
       await db.trips.bulkPut(trips);
       await db.dayItems.bulkPut(dayItems);
       await db.expenses.bulkPut(expenses);
       if (photos.length) await db.photos.bulkPut(photos);
       if (checkItems.length) await db.checkItems.bulkPut(checkItems);
+      if (tickets.length) await db.tickets.bulkPut(tickets);
     },
   );
   return counts;
@@ -595,11 +687,12 @@ export async function importBackup(
  * 那個模式會連記號一起清（見 importBackup）。
  */
 export async function clearAll(): Promise<void> {
-  await db.transaction('rw', [db.trips, db.dayItems, db.expenses, db.photos, db.checkItems], async () => {
+  await db.transaction('rw', [db.trips, db.dayItems, db.expenses, db.photos, db.checkItems, db.tickets], async () => {
     await db.expenses.clear();
     await db.dayItems.clear();
     await db.photos.clear();
     await db.checkItems.clear();
+    await db.tickets.clear();
     await db.trips.clear();
   });
 }

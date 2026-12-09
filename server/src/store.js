@@ -30,13 +30,19 @@ import { newToken } from './share.js';
 export const MAX_SNAPSHOT_BYTES = 32 * 1024 * 1024;
 /** 基準檔的 photos 欄位只保留 metadata（不帶 base64），超過這個數就裁掉最舊的 */
 export const MAX_SNAPSHOT_PHOTOS = 120;
+/** 單張門票檔案上限（原始 bytes）：10 MB 已夠放登機證 PDF 與手機截圖 */
+export const MAX_TICKET_FILE_BYTES = 10 * 1024 * 1024;
+/** 基準檔的門票 metadata 上限：一張票幾百 bytes，這個數遠高於正常使用 */
+export const MAX_SNAPSHOT_TICKETS = 300;
 /** 保留幾份歷史快照 */
 export const DEFAULT_KEEP = 20;
 
-const TABLES = ['trips', 'dayItems', 'expenses', 'categories', 'photos', 'checkItems'];
+/** 只收這兩類：App 端也只會送這兩類（圖片會先壓成 JPEG） */
+const TICKET_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'application/pdf']);
+const TABLES = ['trips', 'dayItems', 'expenses', 'categories', 'photos', 'checkItems', 'tickets'];
 const ARRAY_FIELDS = [...TABLES, 'meta'];
 /** 刪除記號允許的 kind：與 merge-core 的 TombKind 同一組，分類與 meta 不在內 */
-const TOMB_KINDS = ['trips', 'dayItems', 'expenses', 'photos', 'checkItems'];
+const TOMB_KINDS = ['trips', 'dayItems', 'expenses', 'photos', 'checkItems', 'tickets'];
 /** 記號上限：一個帳號的刪除次數撐不到這裡；真到就丟最舊的，避免有人拿它塞爆基準檔 */
 const MAX_TOMBSTONES = 5000;
 
@@ -77,7 +83,7 @@ function normalizeTombstones(input) {
 export function normalizeSnapshot(body) {
   if (!body || typeof body !== 'object') throw new BadPayload('body must be a JSON object');
   if (body.format !== 'triplog-backup') throw new BadPayload('format must be "triplog-backup"');
-  for (const field of ['trips', 'dayItems', 'expenses', 'checkItems']) {
+  for (const field of ['trips', 'dayItems', 'expenses', 'checkItems', 'tickets']) {
     if (body[field] !== undefined && !Array.isArray(body[field])) {
       throw new BadPayload(`${field} must be an array`);
     }
@@ -121,7 +127,10 @@ export function normalizeSnapshot(body) {
     clean.photos = clean.photos.slice(over);
     trimmedPhotos += over;
   }
-  clean.version = clean.photos.some((p) => p.data) ? 2 : 1;
+  // 門票只收 metadata；檔案 bytes 走 ticket_files 這張表，永遠不進基準檔。
+  // 就算客戶端把 data 塞進來也一律丟掉，避免一份 PDF 的 base64 直接把 32 MB 吃光。
+  clean.tickets = normalizeTickets(clean.tickets);
+  clean.version = clean.tickets.length ? 3 : clean.photos.some((p) => p.data) ? 2 : 1;
 
   return { backup: clean, bytes: jsonBytes(clean), trimmedPhotos };
 }
@@ -129,6 +138,42 @@ export function normalizeSnapshot(body) {
 function stripPhotoData(p) {
   const { data, thumbData, ...rest } = p;
   return rest;
+}
+
+/** 門票 metadata 的清洗：欄位對不上（例如 mime 不是圖也不是 PDF）就整列丟掉 */
+function normalizeTickets(input) {
+  if (!Array.isArray(input)) return [];
+  const now = new Date().toISOString();
+  const out = [];
+  for (const raw of input) {
+    if (!raw || typeof raw.id !== 'string' || !raw.id) continue;
+    if (typeof raw.tripId !== 'string' || !raw.tripId) continue;
+    const mime = String(raw.mime ?? '').toLowerCase();
+    if (!TICKET_MIMES.has(mime)) continue;
+    const size = Number(raw.size);
+    if (!Number.isFinite(size) || size < 0 || size > MAX_TICKET_FILE_BYTES) continue;
+    const name = String(raw.name ?? '')
+      .replace(/[\u0000-\u001f\u007f/\\]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 120);
+    const createdAt =
+      typeof raw.createdAt === 'string' && !Number.isNaN(Date.parse(raw.createdAt)) ? raw.createdAt : now;
+    const updatedAt =
+      typeof raw.updatedAt === 'string' && !Number.isNaN(Date.parse(raw.updatedAt)) ? raw.updatedAt : createdAt;
+    out.push({
+      id: raw.id.slice(0, 80),
+      tripId: raw.tripId.slice(0, 80),
+      name: name || '門票',
+      mime,
+      kind: mime === 'application/pdf' ? 'pdf' : 'image',
+      size: Math.trunc(size),
+      createdAt,
+      updatedAt,
+    });
+  }
+  out.sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+  return out.length > MAX_SNAPSHOT_TICKETS ? out.slice(out.length - MAX_SNAPSHOT_TICKETS) : out;
 }
 
 /** shares 的 snake_case 欄位換成外部用的駝峰，路由層就不用記兩套名字 */
@@ -256,6 +301,7 @@ const emptySnapshot = () => ({
   categories: [],
   photos: [],
   checkItems: [],
+  tickets: [],
   tombstones: [],
   meta: [],
 });
@@ -385,6 +431,19 @@ export class Store {
       );
       CREATE INDEX IF NOT EXISTS grants_grantee ON grants(grantee_email);
       CREATE INDEX IF NOT EXISTS grants_owner ON grants(owner_user_id);
+      /* 門票檔案本體：主快照只帶 metadata，bytes 存這裡，由 /api/tickets/* 搬運。
+         刻意沒有 DELETE：門票刪除跟其他資料一樣只靠 tombstone 讓它消失在基準檔，
+         檔案列留著（歷史快照的概念），真的要清是 /api/admin/clear 或 SSH。 */
+      CREATE TABLE IF NOT EXISTS ticket_files (
+        user_id TEXT NOT NULL,
+        ticket_id TEXT NOT NULL,
+        mime TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        data TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, ticket_id)
+      );
+      CREATE INDEX IF NOT EXISTS ticket_files_user ON ticket_files(user_id);
     `);
     // 舊資料庫補上內容指紋欄位；SQLite 沒有 ADD COLUMN IF NOT EXISTS，重複執行就當它已經有了
     try {
@@ -545,6 +604,14 @@ export class Store {
     this._grantFind = this.db.prepare('SELECT * FROM grants WHERE trip_id = ? AND grantee_email = ?');
     // 受邀者「不想再幫忙」：走的是（行程, 信箱）這組鍵，不需要知道邀請人的 id
     this._grantLeave = this.db.prepare('UPDATE grants SET revoked_at = ? WHERE trip_id = ? AND grantee_email = ? AND revoked_at IS NULL');
+    this._ticketGet = this.db.prepare('SELECT * FROM ticket_files WHERE user_id = ? AND ticket_id = ?');
+    this._ticketIds = this.db.prepare('SELECT ticket_id FROM ticket_files WHERE user_id = ?');
+    this._ticketPut = this.db.prepare(
+      `INSERT INTO ticket_files (user_id, ticket_id, mime, size, data, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(user_id, ticket_id) DO UPDATE SET
+         mime = excluded.mime, size = excluded.size, data = excluded.data, created_at = excluded.created_at`,
+    );
   }
 
   /* ------------------------------------------------------ 輪換過的主金鑰 */
@@ -989,8 +1056,39 @@ export class Store {
     return { moved: info.changes };
   }
 
+  /* ------------------------------------------------------------ 門票檔案 */
+
+  /** 這個帳號目前有哪些門票檔案（只回 id，用來判斷要補送哪幾張） */
+  ticketFileIds(uid = '') {
+    return new Set(this._ticketIds.all(String(uid ?? '')).map((r) => r.ticket_id));
+  }
+
+  /** 單張門票檔案；沒有回 null。data 是完整的 data URL */
+  getTicketFile(uid, ticketId) {
+    const row = this._ticketGet.get(String(uid ?? ''), String(ticketId ?? ''));
+    return row ? { id: row.ticket_id, mime: row.mime, size: Number(row.size), data: row.data } : null;
+  }
+
+  /**
+   * 寫入／覆寫一張門票檔案。呼叫端（index.js）已經確認這張票的 metadata
+   * 在目前的基準檔裡，所以被 tombstone 刪掉的票不會走到這裡。
+   * @returns {{ stored: boolean, existed: boolean, bytes: number }}
+   */
+  putTicketFile(uid, ticketId, { mime, size, data }) {
+    const owner = String(uid ?? '');
+    const id = String(ticketId ?? '');
+    const existing = this._ticketGet.get(owner, id);
+    if (existing && existing.data === data) {
+      return { stored: true, existed: true, bytes: Number(existing.size) };
+    }
+    this._ticketPut.run(owner, id, String(mime ?? ''), Math.trunc(Number(size) || 0), String(data ?? ''), new Date().toISOString());
+    return { stored: true, existed: !!existing, bytes: Math.trunc(Number(size) || 0) };
+  }
+
   clear() {
     const info = this.db.prepare('DELETE FROM snapshots').run();
+    // 基準檔都清了，門票檔案留著只會變成沒有主人的孤兒
+    this.db.prepare('DELETE FROM ticket_files').run();
     return { removed: info.changes };
   }
 }

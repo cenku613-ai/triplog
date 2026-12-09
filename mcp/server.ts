@@ -111,6 +111,7 @@ function empty() {
     categories: [],
     photos: [],
     checkItems: [],
+    tickets: [],
     tombstones: [],
     meta: [],
   };
@@ -372,7 +373,7 @@ const TOOLS = [
   },
   {
     name: 'triplog_list_trips',
-    description: '列出伺服器上所有旅行（含每趟的行程項／支出／照片／勾選清單數量）。寫入前請先叫這個拿到 tripId。',
+    description: '列出伺服器上所有旅行（含每趟的行程項／支出／照片／勾選清單／門票數量）。寫入前請先叫這個拿到 tripId。',
     inputSchema: {
       type: 'object',
       properties: { archived: { type: 'boolean', description: 'true=只列歸檔的；預設只列未歸檔' } },
@@ -400,6 +401,7 @@ const TOOLS = [
             expenses: mine.length,
             checkItems: (doc.checkItems ?? []).filter((c: any) => c.tripId === t.id).length,
             photos: (doc.photos ?? []).filter((p: any) => p.tripId === t.id || (p.dayItemId && itemIds.has(p.dayItemId))).length,
+            tickets: (doc.tickets ?? []).filter((ticket: any) => ticket.tripId === t.id).length,
             totalBase: round2(mine.reduce((s: number, e: any) => s + (e.baseAmount ?? 0), 0)),
           };
         });
@@ -408,7 +410,7 @@ const TOOLS = [
   },
   {
     name: 'triplog_get_trip',
-    description: '讀一趟旅行完整內容：行程項、支出、勾選清單、分類（照片只給 metadata，不含 base64）。',
+    description: '讀一趟旅行完整內容：行程項、支出、勾選清單、分類、門票（照片與門票檔案只給 metadata，不含 base64）。',
     inputSchema: {
       type: 'object',
       properties: { tripId: { type: 'string' } },

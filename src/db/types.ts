@@ -118,6 +118,34 @@ export interface BackupPhoto extends Omit<Photo, 'blob' | 'thumb'> {
   thumbData: string;
 }
 
+/**
+ * 電子門票：機票、車票、入場券這類「到時候要拿出來給人看」的檔案。
+ *
+ * 為什麼不塞進 DayItem.note 或 photos：它是一個檔案而不是說明，PDF 也要能原樣下載；
+ * 而且它與行程項無關（可能整趟共用一張票），所以直接掛在旅行下面。
+ * Blob 存在 IndexedDB；同步時主快照只帶 metadata，檔案本身走 `/api/tickets/*`，
+ * 否則一疊 PDF 的 base64 會把 32 MB 的基準檔上限吃光。
+ */
+export interface Ticket {
+  id: ID;
+  tripId: ID;
+  /** 顯示與下載用的檔名（例如「關西機場快線.pdf」） */
+  name: string;
+  /** image/jpeg、image/png 或 application/pdf */
+  mime: string;
+  kind: 'image' | 'pdf';
+  /** 原始檔案大小；卡片不必載入 Blob 也能先顯示 */
+  size: number;
+  blob: Blob;
+  createdAt: ISODateTime;
+  updatedAt: ISODateTime;
+}
+
+/** 匯出用的門票：data 只在手動備份與上傳檔案時出現，同步快照只帶 metadata */
+export interface BackupTicket extends Omit<Ticket, 'blob'> {
+  data?: string;
+}
+
 export type CategoryKind = 'expense' | 'item';
 
 export interface Category {
@@ -153,7 +181,7 @@ export interface CurrencyDef {
  *
  * kind 只涵蓋會隨旅行增刪的五張表；分類與 meta 不參與（見 merge-core.js 頂端的說明）。
  */
-export type TombKind = 'trips' | 'dayItems' | 'expenses' | 'photos' | 'checkItems';
+export type TombKind = 'trips' | 'dayItems' | 'expenses' | 'photos' | 'checkItems' | 'tickets';
 
 export interface Tombstone {
   /** 被刪掉的那一列的 id（跨表唯一，前綴就看得出是哪張表） */
@@ -165,8 +193,8 @@ export interface Tombstone {
 
 export interface BackupFile {
   format: 'triplog-backup';
-  /** 1 = 純文字資料；2 起含照片（base64） */
-  version: 1 | 2;
+  /** 1 = 純文字資料；2 起含照片（base64）；3 起含電子門票（手動備份才有 data） */
+  version: 1 | 2 | 3;
   exportedAt: ISODateTime;
   trips: Trip[];
   dayItems: DayItem[];
@@ -175,6 +203,8 @@ export interface BackupFile {
   photos?: BackupPhoto[];
   /** 勾選清單；舊備份沒有這個欄位，讀取端一律當空陣列 */
   checkItems?: ChecklistItem[];
+  /** 電子門票；同步快照只有 metadata，data 由專用端點搬運 */
+  tickets?: BackupTicket[];
   /** 刪除記號。舊備份檔沒這個欄位，讀取端一律要當空陣列 */
   tombstones?: Tombstone[];
   meta: MetaEntry[];

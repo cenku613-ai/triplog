@@ -7,7 +7,7 @@
  * 沒有刪除資料的 API——誤刪的風險留在本機（有備份檔），不留給伺服器。
  */
 import http from 'node:http';
-import { openStore, migrateJsonSnapshots, MAX_SNAPSHOT_BYTES } from './store.js';
+import { openStore, migrateJsonSnapshots, MAX_SNAPSHOT_BYTES, MAX_TICKET_FILE_BYTES } from './store.js';
 import {
   ShareError,
   MAX_SHARE_DAYS,
@@ -119,23 +119,25 @@ function counts(snapshot) {
   const perTrip = {};
   const bump = (id, field) => {
     if (!id) return;
-    perTrip[id] ??= { items: 0, expenses: 0, photos: 0, checkItems: 0 };
+    perTrip[id] ??= { items: 0, expenses: 0, photos: 0, checkItems: 0, tickets: 0 };
     perTrip[id][field] += 1;
   };
   for (const i of snapshot.dayItems ?? []) bump(i.tripId, 'items');
   for (const e of snapshot.expenses ?? []) bump(e.tripId, 'expenses');
   for (const p of snapshot.photos ?? []) bump(p.tripId, 'photos');
   for (const c of snapshot.checkItems ?? []) bump(c.tripId, 'checkItems');
-  for (const t of snapshot.trips ?? []) perTrip[t.id] ??= { items: 0, expenses: 0, photos: 0, checkItems: 0 };
+  for (const t of snapshot.tickets ?? []) bump(t.tripId, 'tickets');
+  for (const t of snapshot.trips ?? []) perTrip[t.id] ??= { items: 0, expenses: 0, photos: 0, checkItems: 0, tickets: 0 };
   return perTrip;
 }
 
-/** 基準檔不帶照片 bytes，回 metadata 讓客戶端知道要抓幾張 */
+/** 基準檔不帶照片 bytes，也不帶門票檔案；回 metadata 讓客戶端知道要抓什麼 */
 function lite(snapshot) {
-  const { photos = [], ...rest } = snapshot;
+  const { photos = [], tickets = [], ...rest } = snapshot;
   return {
     ...rest,
     photos: photos.map(({ data, thumbData, ...p }) => p),
+    tickets: tickets.map(({ data, ...t }) => t),
     photoBytes: photos.reduce((s, p) => s + (p.data?.length ?? 0), 0),
   };
 }
@@ -150,6 +152,38 @@ function pickPhotos(snapshot, { ids, tripIds, limit = 150, includeData = true })
 
 function findTrip(snapshot, id) {
   return (snapshot.trips ?? []).find((x) => x.id === id) ?? null;
+}
+
+/** 這份基準裡還活著的門票 metadata（tombstone 已經在 base() 合併時濾掉了） */
+function ticketsOf(snapshot, tripId) {
+  const rows = (snapshot.tickets ?? []).filter((t) => !tripId || t.tripId === tripId);
+  return rows
+    .slice()
+    .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)) || String(a.name).localeCompare(String(b.name)));
+}
+
+/** 只收合法的 id：門票 id 由客戶端產生，伺服器拿它查自己的表，不該讓奇怪的東西進來 */
+function ticketIdsFrom(body, max = 200) {
+  if (!Array.isArray(body?.ticketIds)) return [];
+  return [...new Set(body.ticketIds.filter((id) => typeof id === 'string' && id.length > 0 && id.length <= 80))].slice(0, max);
+}
+
+/**
+ * 門票檔案的三種狀態：have（可以下載）、pending（metadata 到了但 bytes 還沒送）、
+ * missing（這份基準根本沒有這張票——沒同步過，或已經被 tombstone 刪掉）。
+ */
+function ticketFileStatus(uid, snapshot, ids) {
+  const known = new Set((snapshot.tickets ?? []).map((t) => t.id));
+  const stored = store.ticketFileIds(uid);
+  const have = [];
+  const pending = [];
+  const missing = [];
+  for (const id of ids) {
+    if (!known.has(id)) missing.push(id);
+    else if (stored.has(id)) have.push(id);
+    else pending.push(id);
+  }
+  return { have, pending, missing };
 }
 
 /* ------------------------------------------------------------------ 路由 */
@@ -211,9 +245,20 @@ const SCHEMA_HINT = {
     createdAt: 'ISO',
     updatedAt: 'ISO',
   },
+  ticket: {
+    id: 'ticket_<uuid>',
+    tripId: 'string',
+    name: 'string (filename shown to the user)',
+    mime: 'image/jpeg|image/png|image/webp|image/gif|application/pdf',
+    kind: 'image|pdf',
+    size: 'number (bytes of the stored file, max 10 MB)',
+    createdAt: 'ISO',
+    updatedAt: 'ISO',
+    note: 'metadata only here; bytes live on the server and move via POST /api/tickets/get|status|put',
+  },
   tombstone: {
-    id: 'the id that was deleted (trip_/item_/exp_/photo_/check_ prefix says which table)',
-    kind: 'trips|dayItems|expenses|photos|checkItems',
+    id: 'the id that was deleted (trip_/item_/exp_/photo_/check_/ticket_ prefix says which table)',
+    kind: 'trips|dayItems|expenses|photos|checkItems|tickets',
     deletedAt: 'ISO',
     note: 'this is how deletion reaches the server: there is no delete endpoint, only these markers, honoured for 365 days',
   },
@@ -385,6 +430,8 @@ async function route(req, res) {
           expenses: (snapshot.expenses ?? []).filter((x) => x.tripId === id),
           checkItems: checklistOf(snapshot, id),
           photos: pickPhotos(snapshot, { tripIds: [id], limit: 400, includeData: false }),
+          // 門票只有 metadata；檔案要用 POST /api/tickets/get 另外拿
+          tickets: ticketsOf(snapshot, id),
           categories: snapshot.categories ?? [],
         },
       );
@@ -411,6 +458,7 @@ async function route(req, res) {
           items: (snapshot.dayItems ?? []).filter((x) => x.tripId === trip.id).length,
           expenses: expenses.length,
           checkItems: (snapshot.checkItems ?? []).filter((c) => c.tripId === trip.id).length,
+          tickets: (snapshot.tickets ?? []).filter((t) => t.tripId === trip.id).length,
           totalBase: round2(expenses.reduce((s, e) => s + (e.baseAmount ?? 0), 0)),
           budget: trip.budget ?? null,
           byCategory: groupSum(expenses, 'category'),
@@ -459,9 +507,14 @@ async function route(req, res) {
 
   /* ------------------------------------------------------------ 寫入端 */
   if (req.method !== 'POST') return fail(res, 405, 'method not allowed', {});
-  if (!canWrite) return fail(res, 403, 'read-only token: writes need TRIPLOG_API_KEY', {});
-  if (!limitWrite(ip)) return fail(res, 429, 'too many writes', { retryAfterMs: 60_000 });
-  if (issued) store.touchApiToken(issued.id, { write: true });
+  /**
+   * tickets/get 是「讀」：POST 只因為要帶一列 ticketIds。只讀金鑰也要拉得動門票，
+   * 所以它不算一次寫入（不進 write 限流、也不把 token 記成 write）。
+   */
+  const ticketRead = resource === 'tickets' && parts[2] === 'get';
+  if (!canWrite && !ticketRead) return fail(res, 403, 'read-only token: writes need TRIPLOG_API_KEY', {});
+  if (!ticketRead && !limitWrite(ip)) return fail(res, 429, 'too many writes', { retryAfterMs: 60_000 });
+  if (!ticketRead && issued) store.touchApiToken(issued.id, { write: true });
 
   let body = null;
   try {
@@ -494,6 +547,49 @@ async function route(req, res) {
     const ids = Array.isArray(body?.photoIds) ? body.photoIds.slice(0, 200) : [];
     const tripIds = Array.isArray(body?.tripIds) ? body.tripIds.slice(0, 20) : [];
     return send(res, 200, { ok: true, photos: pickPhotos(snapshot, { ids, tripIds, limit: 200 }) });
+  }
+
+  /* --------------------------------------------------------- 門票檔案搬運 */
+
+  if (resource === 'tickets' && parts[2] === 'get') {
+    // 一次最多 20 張：一張 10 MB 的 PDF 變成 base64 是 13 MB，這個上限讓回應不會失控
+    const ids = ticketIdsFrom(body, 20);
+    const status = ticketFileStatus(uid, snapshot, ids);
+    const tickets = status.have
+      .map((id) => store.getTicketFile(uid, id))
+      .filter((row) => row && row.data);
+    return send(res, 200, { ok: true, tickets, pending: status.pending, missing: status.missing });
+  }
+
+  if (resource === 'tickets' && parts[2] === 'status') {
+    // 只回狀態，不回檔案：客戶端用它決定「哪幾張還需要送」
+    const ids = ticketIdsFrom(body, 300);
+    const status = ticketFileStatus(uid, snapshot, ids);
+    return send(res, 200, { ok: true, ...status });
+  }
+
+  if (resource === 'tickets' && parts[2] === 'put') {
+    const id = typeof body?.id === 'string' ? body.id : '';
+    if (!id) return fail(res, 400, 'id 不能空著', {});
+    // metadata 一定要先在基準檔裡：一來才認得 mime，二來被 tombstone 刪掉的票這裡就找不到，
+    // 檔案自然送不進來（沒有 DELETE 端點，刪除只靠這道檢查生效）。
+    const ticket = (snapshot.tickets ?? []).find((t) => t.id === id);
+    if (!ticket) {
+      return fail(res, 409, '基準檔裡沒有這張門票（還沒同步 metadata，或它已被刪除）', {});
+    }
+    const data = typeof body?.data === 'string' ? body.data : '';
+    const prefix = `data:${ticket.mime};base64,`;
+    if (!data.startsWith(prefix)) {
+      return fail(res, 400, `data 要是 ${ticket.mime} 的 base64 data URL`, {});
+    }
+    const raw = data.slice(prefix.length);
+    if (!/^[A-Za-z0-9+/=\r\n]+$/.test(raw)) return fail(res, 400, 'data 不是合法的 base64', {});
+    const size = Buffer.from(raw, 'base64').length;
+    if (size > MAX_TICKET_FILE_BYTES) {
+      return fail(res, 413, `門票檔案太大（上限 ${Math.trunc(MAX_TICKET_FILE_BYTES / 1024 / 1024)} MB）`, {});
+    }
+    const saved = store.putTicketFile(uid, id, { mime: ticket.mime, size, data });
+    return send(res, 200, { ok: true, id, ...saved });
   }
 
   /* ------------------------------------------- API token 簽發（只認主金鑰） */
@@ -1184,9 +1280,11 @@ function slice(snapshot, tripId, { photos = true } = {}) {
   const expenses = (snapshot.expenses ?? []).filter((e) => e.tripId === tripId);
   const used = new Set(expenses.map((e) => e.category));
   const rows = pickPhotos(snapshot, { tripIds: [tripId], limit: 400 });
+  // 門票只帶 metadata：檔案由 /api/tickets/get 搬，否則單趟匯出就會變成幾十 MB 的 JSON
+  const tickets = ticketsOf(snapshot, tripId).map(({ data, ...t }) => t);
   return {
     format: 'triplog-backup',
-    version: photos && rows.some((p) => p.data) ? 2 : 1,
+    version: tickets.length ? 3 : photos && rows.some((p) => p.data) ? 2 : 1,
     exportedAt: new Date().toISOString(),
     trips: (snapshot.trips ?? []).filter((t) => t.id === tripId),
     dayItems: items,
@@ -1194,6 +1292,7 @@ function slice(snapshot, tripId, { photos = true } = {}) {
     categories: (snapshot.categories ?? []).filter((c) => used.has(c.id) || used.has(c.key)),
     photos: photos ? rows : rows.map(({ data, thumbData, ...p }) => p),
     checkItems: checklistOf(snapshot, tripId),
+    tickets,
     meta: (snapshot.meta ?? []).filter((m) => m.key === 'rates'),
     relatedItemIds: [...itemIds],
   };

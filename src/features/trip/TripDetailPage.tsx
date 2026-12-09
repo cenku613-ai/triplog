@@ -2,10 +2,11 @@ import { Suspense, lazy, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useLive } from '../../db/live';
 import { db } from '../../db/db';
-import { listCategories, listCheckItems } from '../../db/repo';
-import type { Category, ChecklistItem, DayItem, Expense, Trip } from '../../db/types';
+import { listCategories, listCheckItems, listTicketsOfTrip } from '../../db/repo';
+import type { Category, ChecklistItem, DayItem, Expense, Ticket, Trip } from '../../db/types';
 import { ItineraryTab } from '../itinerary/ItineraryTab';
 import { ChecklistTab } from './ChecklistTab';
+import { TicketsTab } from './TicketsTab';
 import { ExpensesTab } from '../expenses/ExpensesTab';
 import { StatsTab } from '../stats/StatsTab';
 /** Leaflet 約 40 KB gzip，沒開地圖頁就不必跟著首頻一起載 */
@@ -26,8 +27,8 @@ import { summarize } from '../../lib/stats';
 import { useUi } from '../../app/ui';
 import { useI18n } from '../../i18n';
 
-type Tab = 'plan' | 'weather' | 'checklist' | 'money' | 'stats' | 'map';
-const TAB_IDS: Tab[] = ['plan', 'weather', 'checklist', 'money', 'stats', 'map'];
+type Tab = 'plan' | 'weather' | 'checklist' | 'tickets' | 'money' | 'stats' | 'map';
+const TAB_IDS: Tab[] = ['plan', 'weather', 'checklist', 'tickets', 'money', 'stats', 'map'];
 
 export function TripDetailPage() {
   const { tripId = '' } = useParams();
@@ -49,6 +50,7 @@ export function TripDetailPage() {
     { id: 'plan', label: t('tab.plan') },
     { id: 'weather', label: t('tab.weather') },
     { id: 'checklist', label: t('tab.checklist') },
+    { id: 'tickets', label: t('tab.tickets') },
     { id: 'money', label: t('tab.money') },
     { id: 'stats', label: t('tab.stats') },
     { id: 'map', label: t('tab.map') },
@@ -66,6 +68,7 @@ export function TripDetailPage() {
     [],
   );
   const checkItems = useLive<ChecklistItem[]>(() => listCheckItems(tripId), [tripId], []);
+  const tickets = useLive<Ticket[]>(() => listTicketsOfTrip(tripId), [tripId], []);
   const categories = useLive<Category[]>(() => listCategories('expense'), [], []);
   const trips = useLive<Trip[]>(() => db.trips.toArray(), [], []);
 
@@ -205,6 +208,7 @@ export function TripDetailPage() {
             </Suspense>
           ) : null}
           {tab === 'checklist' ? <ChecklistTab tripId={trip.id} items={checkItems} /> : null}
+          {tab === 'tickets' ? <TicketsTab tripId={trip.id} tickets={tickets} /> : null}
           {tab === 'money' ? (
             <ExpensesTab
               trip={trip}
@@ -279,6 +283,10 @@ export function TripDetailPage() {
               <div className="tile">
                 <div className="k">{t('detail.checklistTile')}</div>
                 <div className="v">{checkItems.filter((item) => item.done).length}/{checkItems.length}</div>
+              </div>
+              <div className="tile">
+                <div className="k">{t('detail.ticketsTile')}</div>
+                <div className="v">{tickets.length}</div>
               </div>
               <div className="tile">
                 <div className="k">{t('detail.perDayTile')}</div>

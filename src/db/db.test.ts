@@ -1,6 +1,7 @@
 /**
  * Dexie 升級測試：已經用過 app 的裝置，資料庫是 v2（加照片）或 v3（加刪除記號），
- * 這次要在它上面長出 v4 的 `checkItems`，而且**既有的資料與刪除記號一筆都不能不見**。
+ * 這次要在它上面長出 v4 的 `checkItems` 與 v5 的 `tickets`，
+ * 而且**既有的資料與刪除記號一筆都不能不見**。
  *
  * fake-indexeddb 每支測試預設是乾淨的庫，所以這裡先用原生 IndexedDB API 手刻一個
  * 「舊版 app 留下來」的庫、塞幾筆資料進去，再交給 TripLogDB 開——
@@ -71,8 +72,8 @@ function seedLegacy(idb: IDBDatabase, version: 2 | 3): Promise<void> {
   });
 }
 
-describe('資料庫升級到 v4（勾選清單）', () => {
-  it('舊 v2 庫開起來多出 checkItems，而且原本的列一筆都在', async () => {
+describe('資料庫升級到 v5（勾選清單＋電子門票）', () => {
+  it('舊 v2 庫開起來多出 checkItems 與 tickets，而且原本的列一筆都在', async () => {
     const name = `triplog-upgrade-${Date.now()}-${Math.random()}`;
     const legacy = await openLegacy(name, 2);
     await seedLegacy(legacy, 2);
@@ -81,9 +82,11 @@ describe('資料庫升級到 v4（勾選清單）', () => {
     const db = new TripLogDB(name);
     await db.open();
 
-    expect(db.verno).toBe(4);
+    expect(db.verno).toBe(5);
     expect(db.checkItems).toBeTruthy();
+    expect(db.tickets).toBeTruthy();
     expect(await db.checkItems.count()).toBe(0);
+    expect(await db.tickets.count()).toBe(0);
     expect(await db.tombstones.count()).toBe(0);
 
     // 升級不能動到使用者的資料：三張表都還要查得到
@@ -101,11 +104,19 @@ describe('資料庫升級到 v4（勾選清單）', () => {
     });
     expect(await db.checkItems.where('[tripId+order]').equals(['trip_old', 10]).count()).toBe(1);
 
+    // 門票的 tripId 索引也要真的能用（行程頁靠它列出一趟的全部票券）
+    await db.tickets.put({
+      id: 'ticket_old', tripId: 'trip_old', name: '登機證.pdf', mime: 'application/pdf', kind: 'pdf',
+      size: 3, blob: new Blob(['pdf'], { type: 'application/pdf' }),
+      createdAt: '2026-11-24T00:00:00.000Z', updatedAt: '2026-11-24T00:00:00.000Z',
+    });
+    expect(await db.tickets.where('tripId').equals('trip_old').count()).toBe(1);
+
     db.close();
     await db.delete();
   });
 
-  it('v3 升到 v4 會保留刪除記號，不會讓已刪的照片復活', async () => {
+  it('v3 升到 v5 會保留刪除記號，不會讓已刪的照片復活', async () => {
     const name = `triplog-upgrade-${Date.now()}-${Math.random()}`;
     const legacy = await openLegacy(name, 3);
     await seedLegacy(legacy, 3);
@@ -119,9 +130,10 @@ describe('資料庫升級到 v4（勾選清單）', () => {
 
     const db = new TripLogDB(name);
     await db.open();
-    expect(db.verno).toBe(4);
+    expect(db.verno).toBe(5);
     expect((await db.tombstones.get('photo_gone'))?.kind).toBe('photos');
     expect(await db.checkItems.count()).toBe(0);
+    expect(await db.tickets.count()).toBe(0);
     expect(await db.trips.count()).toBe(1);
     expect(await db.dayItems.count()).toBe(1);
     expect(await db.expenses.count()).toBe(1);
