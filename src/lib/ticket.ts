@@ -14,20 +14,23 @@ export function normalizeTicketGroup(value: unknown): string | null {
   return name ? [...name].slice(0, MAX_TICKET_GROUP).join('') : null;
 }
 
-export type TicketGroup = {
+export type TicketGroup<T extends Pick<Ticket, 'group'> = Ticket> = {
   /** 收合、改名用；空字串固定代表未分組 */
   key: string;
   /** null＝未分組 */
   name: string | null;
-  tickets: Ticket[];
+  tickets: T[];
 };
 
 /**
  * 把已排序的門票切成群組。群組順序跟著「第一張票」出現的順序，
  * 未分組固定放最後；全部都沒分組時仍會回一個群組，畫面可維持原本的平面清單。
+ *
+ * 泛型只要求 group 欄位：共筆頁拿到的是沒有 blob 的遠端 metadata，
+ * 同一套分組邏輯不該逼它先變出一個空 Blob。
  */
-export function groupTickets(tickets: Ticket[]): TicketGroup[] {
-  const groups = new Map<string, TicketGroup>();
+export function groupTickets<T extends Pick<Ticket, 'group'>>(tickets: T[]): TicketGroup<T>[] {
+  const groups = new Map<string, TicketGroup<T>>();
   for (const ticket of tickets) {
     const name = normalizeTicketGroup(ticket.group);
     const key = name ?? '';

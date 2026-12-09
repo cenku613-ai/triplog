@@ -2,8 +2,8 @@ import { useEffect, useState } from 'react';
 import { Modal } from '../../components/Modal';
 import { useI18n } from '../../i18n';
 import { useUi } from '../../app/ui';
-import { listPhotosOfTrip } from '../../db/repo';
-import { blobToDataUrl } from '../../lib/images';
+import { listCategories, listPhotosOfTrip } from '../../db/repo';
+import { blobToDataUrl, blobToScaledDataUrl } from '../../lib/images';
 import { geoPoints } from '../../lib/geo';
 import {
   DEFAULT_SECTIONS,
@@ -11,8 +11,9 @@ import {
   printableUrl,
   type PdfSections,
   type PrintPhoto,
+  type PrintTicket,
 } from '../../lib/pdf';
-import type { Category, DayItem, Expense, Trip } from '../../db/types';
+import type { Category, ChecklistItem, DayItem, Expense, Ticket, Trip } from '../../db/types';
 import type { TripSummary } from '../../lib/stats';
 
 /**
@@ -27,6 +28,8 @@ export function PrintDialog({
   items,
   expenses,
   categories,
+  checkItems,
+  tickets,
   summary,
   onClose,
 }: {
@@ -34,6 +37,8 @@ export function PrintDialog({
   items: DayItem[];
   expenses: Expense[];
   categories: Category[];
+  checkItems: ChecklistItem[];
+  tickets: Ticket[];
   summary: TripSummary;
   onClose: () => void;
 }) {
@@ -67,6 +72,8 @@ export function PrintDialog({
 
   const toggles: { key: keyof PdfSections; label: string }[] = [
     { key: 'itinerary', label: t('print.opt.itinerary') },
+    { key: 'checklist', label: t('print.opt.checklist') },
+    { key: 'tickets', label: t('print.opt.tickets') },
     { key: 'expenses', label: t('print.opt.expenses') },
     { key: 'stats', label: t('print.opt.stats') },
     { key: 'photos', label: t('print.opt.photos') },
@@ -96,6 +103,29 @@ export function PrintDialog({
         }
       }
 
+      // 圖片門票縮到 900px 再排進文件：原檔最大 10 MB，直接 base64 會讓整份
+      // 預覽卡住。PDF 票只列檔名；metadata 有、檔案還沒同步到本機的也一樣只列名。
+      let printTickets: PrintTicket[] = [];
+      if (sections.tickets && tickets.length) {
+        printTickets = [];
+        for (let i = 0; i < tickets.length; i++) {
+          const ticket = tickets[i];
+          if (tickets.length > 4) setBusy(t('print.ticketsWorking', { i: i + 1, n: tickets.length }));
+          let dataUrl: string | null = null;
+          if (ticket.kind === 'image' && ticket.blob?.size) {
+            dataUrl = await blobToScaledDataUrl(ticket.blob, 900, 0.78);
+          }
+          printTickets.push({
+            id: ticket.id,
+            name: ticket.name,
+            kind: ticket.kind,
+            size: ticket.size,
+            group: ticket.group ?? null,
+            dataUrl,
+          });
+        }
+      }
+
       let mapImage: string | null = null;
       const itemMaps: Record<string, string | null> = {};
       if (sections.map) {
@@ -116,8 +146,23 @@ export function PrintDialog({
       }
 
       setBusy(t('print.working'));
+      // 行程類型的自訂分類也要跟著文件走，否則自訂類型只剩一個 key
+      const itemCategories = await listCategories('item');
       setHtml(
-        buildPrintHtml({ trip, items, expenses, categories, summary, sections, photos, mapImage, itemMaps }),
+        buildPrintHtml({
+          trip,
+          items,
+          expenses,
+          categories,
+          itemCategories,
+          checkItems,
+          tickets: printTickets,
+          summary,
+          sections,
+          photos,
+          mapImage,
+          itemMaps,
+        }),
       );
     } catch (err) {
       toast(`${t('print.working')}：${(err as Error)?.message ?? String(err)}`, { kind: 'error' });

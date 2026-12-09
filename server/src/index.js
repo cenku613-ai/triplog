@@ -405,8 +405,9 @@ async function route(req, res) {
         .map(({ id, name, startDate, endDate, baseCurrency, color, archived, updatedAt }) => ({ id, name, startDate, endDate, baseCurrency, color, archived, updatedAt }));
       return send(res, 200, { ok: true, trips, counts: counts(snapshot) });
     }
-    // 共筆：受邀者讀的是邀請人那份帳本裡的那一趟，所以要在下面讀自己 base 之前分流出去
-    if (resource === 'trips' && parts[2] && parts[3] === 'shared') {
+    // 共筆：受邀者讀的是邀請人那份帳本裡的那一趟，所以要在下面讀自己 base 之前分流出去。
+    // /shared/tickets 是 POST 的檔案搬運（見下方），GET 不該把它當成又一次「讀這一趟」。
+    if (resource === 'trips' && parts[2] && parts[3] === 'shared' && !parts[4]) {
       const grant = grantForRequest(auth, parts[2]);
       if (!grant) return fail(res, 403, grantDenyReason(auth), { need: 'invite' });
       return sharedReadForGrant(res, grant);
@@ -509,10 +510,12 @@ async function route(req, res) {
   /* ------------------------------------------------------------ 寫入端 */
   if (req.method !== 'POST') return fail(res, 405, 'method not allowed', {});
   /**
-   * tickets/get 是「讀」：POST 只因為要帶一列 ticketIds。只讀金鑰也要拉得動門票，
-   * 所以它不算一次寫入（不進 write 限流、也不把 token 記成 write）。
+   * tickets/get 與共筆的 /shared/tickets 都是「讀」：POST 只因為要帶一列 ticketIds。
+   * 只讀金鑰（以及唯讀邀請）也要拉得動門票，所以它們不算一次寫入（不進 write 限流、
+   * 也不把 token 記成 write）。
    */
-  const ticketRead = resource === 'tickets' && parts[2] === 'get';
+  const sharedTicketRead = resource === 'trips' && Boolean(parts[2]) && parts[3] === 'shared' && parts[4] === 'tickets';
+  const ticketRead = (resource === 'tickets' && parts[2] === 'get') || sharedTicketRead;
   if (!canWrite && !ticketRead) return fail(res, 403, 'read-only token: writes need TRIPLOG_API_KEY', {});
   if (!ticketRead && !limitWrite(ip)) return fail(res, 429, 'too many writes', { retryAfterMs: 60_000 });
   if (!ticketRead && issued) store.touchApiToken(issued.id, { write: true });
@@ -560,6 +563,32 @@ async function route(req, res) {
       .map((id) => store.getTicketFile(uid, id))
       .filter((row) => row && row.data);
     return send(res, 200, { ok: true, tickets, pending: status.pending, missing: status.missing });
+  }
+
+  /**
+   * 共筆的門票檔案：受邀者拿的是邀請人那份帳本裡的票。
+   *
+   * 這一條刻意不共用 /api/tickets/get：那條用 auth.uid 查自己的檔案表，
+   * 而受邀者的 uid 是他的帳號，不是邀請人的。先確認 grant、再把 id 收斂到
+   * 這一趟的 metadata，最後才用 grant.owner 去讀 bytes；別趟的票與別人的票
+   * 都不會因為猜中 id 就漏出去。
+   */
+  if (sharedTicketRead) {
+    const grant = grantForRequest(auth, parts[2]);
+    if (!grant) return fail(res, 403, grantDenyReason(auth), { need: 'invite' });
+    const ids = ticketIdsFrom(body, 20);
+    const { snapshot: ownerBase } = store.base(grant.owner);
+    const allowed = new Set(ticketsOf(ownerBase, grant.tripId).map((ticket) => ticket.id));
+    const wanted = ids.filter((id) => allowed.has(id));
+    const missing = ids.filter((id) => !allowed.has(id));
+    const tickets = [];
+    const pending = [];
+    for (const id of wanted) {
+      const row = store.getTicketFile(grant.owner, id);
+      if (row && row.data) tickets.push(row);
+      else pending.push(id);
+    }
+    return send(res, 200, { ok: true, tickets, pending, missing });
   }
 
   if (resource === 'tickets' && parts[2] === 'status') {
@@ -1168,7 +1197,16 @@ function sharedReadForGrant(res, grant) {
   } catch (err) {
     return fail(res, err.status ?? 500, String(err.message ?? err), {});
   }
-  return send(res, 200, { ok: true, scope: 'grant', grant: { role: grant.role, tripId: grant.tripId }, ...payload });
+  return send(res, 200, {
+    ok: true,
+    scope: 'grant',
+    grant: { role: grant.role, tripId: grant.tripId },
+    ownerName: store.user(grant.owner)?.name ?? null,
+    ...payload,
+    // 只有身分邀請（已登入、已比對信箱）才帶門票 metadata；匿名分享連結仍然不給。
+    // 檔案本體另外走 POST /api/trips/:tripId/shared/tickets，一次最多 20 張。
+    tickets: ticketsOf(snapshot, grant.tripId),
+  });
 }
 
 /* ------------------------------------------------------------------ 邀請 */

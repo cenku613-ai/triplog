@@ -110,6 +110,28 @@ export async function blobToDataUrl(blob: Blob): Promise<string> {
   return `data:${blob.type || 'application/octet-stream'};base64,${btoa(bin)}`;
 }
 
+/**
+ * 一次性輸出用（列印、PDF 文件）：把圖片壓到指定長邊再轉成 data URL。
+ *
+ * 與 rasterize 的差別是它不產生縮圖、也不進資料庫：門票原檔最大 10 MB，
+ * 直接 base64 塞進列印 HTML 會讓整份文件肥到列印對話框卡住，縮到 900px
+ * 大約只剩一兩百 KB，A4 上仍看得出 QR code 與班次編號。
+ */
+export async function blobToScaledDataUrl(src: Blob, edge = 900, quality = 0.78): Promise<string> {
+  try {
+    const { img, release } = await decode(src);
+    try {
+      const blob = await draw(img, edge, quality);
+      return blob ? blobToDataUrl(blob) : blobToDataUrl(src);
+    } finally {
+      release();
+    }
+  } catch {
+    // 解不開的圖（罕見的 HEIC）就退回原檔：起碼還印得出來
+    return blobToDataUrl(src);
+  }
+}
+
 export function dataUrlToBlob(dataUrl: string): Blob {
   const [head, body = ''] = dataUrl.split(',');
   // mime 在 data: 與 ; 或 , 之間，少了這段就會把非 base64 的 URN 也當成圖

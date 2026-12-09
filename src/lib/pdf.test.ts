@@ -1,8 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import type { Category, DayItem, Expense, Trip } from '../db/types';
+import type { Category, ChecklistItem, DayItem, Expense, Trip } from '../db/types';
 import { setLang } from '../i18n';
 import { summarize } from './stats';
-import { DEFAULT_SECTIONS, buildPrintHtml, esc, type PdfSections, type PrintInput } from './pdf';
+import {
+  DEFAULT_SECTIONS,
+  buildPrintHtml,
+  esc,
+  type PdfSections,
+  type PrintInput,
+  type PrintTicket,
+} from './pdf';
 
 // 文件內容跟著介面語言走，測試綁在繁中（最後一個 case 會自己換回 en）
 setLang('zh-Hant');
@@ -78,12 +85,59 @@ const expenses: Expense[] = [
   exp({ id: 'e2', dayItemId: 'i2', date: '2026-11-02', amount: 800, currency: 'JPY', rateToBase: 0.2, baseAmount: 160, category: 'c-stay', payee: '阿合' }),
 ];
 
+const checks: ChecklistItem[] = [
+  {
+    id: 'k1',
+    tripId: 't1',
+    text: '帶護照',
+    done: true,
+    group: '行李',
+    order: 1,
+    createdAt: '2026-11-01T00:00:00.000Z',
+    updatedAt: '2026-11-01T00:00:00.000Z',
+  },
+  {
+    id: 'k2',
+    tripId: 't1',
+    text: '買交通票券',
+    done: false,
+    group: '行李',
+    order: 2,
+    createdAt: '2026-11-01T00:00:00.000Z',
+    updatedAt: '2026-11-01T00:00:00.000Z',
+  },
+  {
+    id: 'k3',
+    tripId: 't1',
+    text: '訂餐廳',
+    done: false,
+    group: null,
+    order: 3,
+    createdAt: '2026-11-01T00:00:00.000Z',
+    updatedAt: '2026-11-01T00:00:00.000Z',
+  },
+];
+
+const printTickets: PrintTicket[] = [
+  { id: 'tk1', name: '關西機場快線.pdf', kind: 'pdf', size: 1024, group: '交通' },
+  {
+    id: 'tk2',
+    name: '環球影城門票.png',
+    kind: 'image',
+    size: 2048,
+    group: '樂園',
+    dataUrl: 'data:image/png;base64,TK',
+  },
+];
+
 function input(overrides: Partial<PrintInput> = {}): PrintInput {
   return {
     trip,
     items,
     expenses,
     categories: cats,
+    checkItems: [],
+    tickets: [],
     summary: summarize(trip, expenses, cats, items),
     sections: { ...DEFAULT_SECTIONS },
     photos: [],
@@ -124,22 +178,77 @@ describe('buildPrintHtml', () => {
     expect(html).toContain('1,360');
   });
 
-  it('五個區塊全開時，行程、明細、圖表、地圖、照片都在', () => {
+  it('七個區塊全開時，行程、清單、門票、明細、圖表、地圖、照片都在', () => {
     const html = buildPrintHtml(
       input({
         mapImage: 'data:image/png;base64,AAAA',
+        checkItems: checks,
+        tickets: printTickets,
         photos: [
           { id: 'p1', dayItemId: 'i1', dataUrl: 'data:image/jpeg;base64,BBBB', caption: '本店', artist: 'Alice', license: 'CC BY-SA 4.0' },
         ],
       }),
     );
     expect(html).toContain('一保堂茶鋪');
+    expect(html).toContain('<h2>勾選清單</h2>');
+    expect(html).toContain('<h2>電子門票</h2>');
     expect(html).toContain('<table>');
     expect(html).toContain('viewBox="0 0 100 86"'); // 每日長條圖
     expect(html).toContain('viewBox="0 0 42 42"'); // 分類圓環
     expect(html).toContain('data:image/png;base64,AAAA');
     expect(html).toContain('data:image/jpeg;base64,BBBB');
     expect(html).toContain('Alice');
+  });
+
+  it('清單照分組排、完成狀態看得到；進度是 SVG 不是 CSS 背景', () => {
+    const html = buildPrintHtml(input({ checkItems: checks }));
+    expect(html).toContain('行李');
+    expect(html).toContain('帶護照');
+    expect(html).toContain('☑');
+    expect(html).toContain('☐');
+    expect(html).toContain('1 / 3 已完成');
+    expect(html).toContain('class="is-done"');
+    // 進度條用 inline SVG：列印沒勾「背景圖形」也照樣有色
+    expect(html).toContain('class="check-bar"');
+    expect(html).toContain('viewBox="0 0 100 4"');
+  });
+
+  it('門票分組列出；圖片票排縮圖，PDF 票只列檔名', () => {
+    const html = buildPrintHtml(input({ tickets: printTickets }));
+    expect(html).toContain('交通');
+    expect(html).toContain('樂園');
+    expect(html).toContain('關西機場快線.pdf');
+    expect(html).toContain('圖片 · 2 KB');
+    expect(html).toContain('data:image/png;base64,TK');
+    // PDF 沒有縮圖可排，明講檔案留在 app
+    expect(html).toContain('PDF 門票只列檔名');
+  });
+
+  it('關掉清單與門票後，封面也不放這兩個數字', () => {
+    const html = buildPrintHtml(
+      input({
+        checkItems: checks,
+        tickets: printTickets,
+        sections: { ...DEFAULT_SECTIONS, checklist: false, tickets: false },
+      }),
+    );
+    expect(html).not.toContain('<h2>勾選清單</h2>');
+    expect(html).not.toContain('<h2>電子門票</h2>');
+    expect(html).not.toContain('1/3');
+  });
+
+  it('自訂行程類型用分類表的名字，不會露出 key', () => {
+    const itemCats: Category[] = [
+      { id: 'ic-1', kind: 'item', key: 'cycling', label: '自駕', color: '#123456', order: 1, builtin: false },
+    ];
+    const html = buildPrintHtml(
+      input({
+        items: [{ ...items[0], kind: 'cycling' as DayItem['kind'] }],
+        itemCategories: itemCats,
+      }),
+    );
+    expect(html).toContain('自駕');
+    expect(html).not.toContain('>cycling<');
   });
 
   it('地圖排在封面之後、每日行程之前', () => {

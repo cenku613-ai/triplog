@@ -346,6 +346,8 @@ export function TripDetailPage() {
             items={items}
             expenses={expenses}
             categories={categories}
+            checkItems={checkItems}
+            tickets={tickets}
             summary={summary!}
             onClose={() => setPrinting(false)}
           />

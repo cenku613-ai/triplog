@@ -3,6 +3,7 @@ import {
   apiUrlOf,
   createInvite,
   describeInviteError,
+  fetchSharedTicketFiles,
   fetchSharedTrip,
   listInvites,
   liveInvites,
@@ -153,6 +154,23 @@ describe('邀請的呼叫', () => {
     const view = await fetchSharedTrip(cfg, 'trip 中文/');
     expect(view.scope).toBe('grant');
     expect(calls[0].url).toBe(`https://triplog.example/api/trips/${encodeURIComponent('trip 中文/')}/shared`);
+  });
+
+  it('門票檔案另外要，且只問指定的那幾張', async () => {
+    const calls = stubFetch({
+      ok: true,
+      tickets: [{ id: 'tk_1', mime: 'image/jpeg', size: 9, data: 'data:image/jpeg;base64,x' }],
+      pending: ['tk_2'],
+      missing: [],
+    });
+    const files = await fetchSharedTicketFiles(cfg, 'trip 中文/', ['tk_1', 'tk_2']);
+    expect(calls[0].url).toBe(
+      `https://triplog.example/api/trips/${encodeURIComponent('trip 中文/')}/shared/tickets`,
+    );
+    expect(calls[0].init.method).toBe('POST');
+    expect(JSON.parse(String(calls[0].init.body))).toEqual({ ticketIds: ['tk_1', 'tk_2'] });
+    expect(files.tickets.map((row) => row.id)).toEqual(['tk_1']);
+    expect(files.pending).toEqual(['tk_2']);
   });
 });
 

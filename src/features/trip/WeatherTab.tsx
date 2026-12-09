@@ -18,7 +18,8 @@ export function WeatherTab({
 }: {
   trip: Trip;
   items: DayItem[];
-  onAddLocation: () => void;
+  /** 共筆檢視沒有「加地點」這條路：不傳就只顯示天氣，不出現按了也沒用的按鈕 */
+  onAddLocation?: () => void;
 }) {
   const { t, locale } = useI18n();
   const plan = useMemo(() => buildWeatherPlan(trip, items), [trip, items]);
@@ -76,9 +77,11 @@ export function WeatherTab({
           title={t('weather.noLocations')}
           body={t('weather.noLocationsBody')}
           action={
-            <button className="btn btn-primary" onClick={onAddLocation}>
-              {t('weather.addLocation')}
-            </button>
+            onAddLocation ? (
+              <button className="btn btn-primary" onClick={onAddLocation}>
+                {t('weather.addLocation')}
+              </button>
+            ) : undefined
           }
         />
       ) : !plan.window ? (

@@ -1,10 +1,13 @@
 import { formatAmount } from '../db/currency';
-import type { Category, DayItem, Expense, Trip } from '../db/types';
-import { t, tRaw, lang } from '../i18n';
+import type { Category, ChecklistItem, DayItem, Expense, Trip } from '../db/types';
+import { t, lang } from '../i18n';
+import { groupCheckItems } from './checklist';
 import { dayLabel, formatDuration, prettyDate } from './dates';
-import { categoryLabel, expenseLabel } from './labels';
+import { humanSize } from './images';
+import { builtinKindLabel, categoryLabel, expenseLabel } from './labels';
 import { isValidLatLng } from './places';
 import type { TripSummary } from './stats';
+import { groupTickets } from './ticket';
 
 /**
  * 產生「可列印」的 HTML 文件，存 PDF 由瀏覽器的列印對話框完成。
@@ -20,6 +23,8 @@ import type { TripSummary } from './stats';
 
 export type PdfSections = {
   itinerary: boolean;
+  checklist: boolean;
+  tickets: boolean;
   expenses: boolean;
   stats: boolean;
   photos: boolean;
@@ -28,6 +33,8 @@ export type PdfSections = {
 
 export const DEFAULT_SECTIONS: PdfSections = {
   itinerary: true,
+  checklist: true,
+  tickets: true,
   expenses: true,
   stats: true,
   photos: true,
@@ -44,11 +51,25 @@ export type PrintPhoto = {
   creditUrl?: string;
 };
 
+/** 列印用的門票：圖片票帶縮圖 data URL，PDF 票只帶 metadata（檔案本體留在 app） */
+export type PrintTicket = {
+  id: string;
+  name: string;
+  kind: 'image' | 'pdf';
+  size: number;
+  group?: string | null;
+  dataUrl?: string | null;
+};
+
 export type PrintInput = {
   trip: Trip;
   items: DayItem[];
   expenses: Expense[];
   categories: Category[];
+  /** 行程類型分類（自訂類型的名字與顏色都存在這裡）；不給就退回內建文案 */
+  itemCategories?: Category[];
+  checkItems?: ChecklistItem[];
+  tickets?: PrintTicket[];
   summary: TripSummary;
   sections: PdfSections;
   photos?: PrintPhoto[];
@@ -113,6 +134,22 @@ figcaption { font-size: 10.5px; color: #5b6674; margin-top: 3px; }
 .item-map img { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border: 1px solid #d7dce3; border-radius: 7px; display: block; }
 .item-map figcaption { display: flex; justify-content: space-between; gap: 8px; }
 .item-map-missing { margin-top: 6px; font-size: 10.5px; color: #5b6674; }
+.check-meta { display: flex; align-items: center; gap: 10px; margin-bottom: 2px; }
+.check-bar { flex: 1; height: 6px; }
+.check-print { list-style: none; margin: 2px 0 10px; padding: 0; break-inside: auto; }
+.check-print li { padding: 3px 0; border-bottom: 1px dashed #e3e7ec; break-inside: avoid; }
+.check-print li:last-child { border-bottom: 0; }
+.check-print .tick { margin-right: 7px; color: #0f766e; }
+.check-print li.is-done { color: #8a94a1; }
+.check-print li.is-done .txt { text-decoration: line-through; }
+.ticket-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(72mm, 1fr)); gap: 10px; margin-top: 8px; }
+.ticket-shot { margin: 0; break-inside: avoid; border: 1px solid #d7dce3; border-radius: 8px; padding: 8px; }
+.ticket-shot img { width: 100%; max-height: 64mm; object-fit: contain; display: block; }
+.ticket-shot figcaption b { font-size: 12px; }
+.ticket-row { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; padding: 6px 2px; border-bottom: 1px dashed #e3e7ec; break-inside: avoid; }
+.ticket-kind { font-size: 10px; border: 1px solid #cfd6de; border-radius: 999px; padding: 1px 7px; color: #44505f; }
+.bars-labels { display: flex; gap: 2px; margin-top: 3px; }
+.bars-labels span { flex: 1 1 0; text-align: center; font-size: 10px; color: #5b6674; }
 .legend { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 8px; font-size: 11px; }
 .legend i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 4px; }
 .toolbar {
@@ -133,19 +170,23 @@ figcaption { font-size: 10.5px; color: #5b6674; margin-top: 3px; }
 @page { size: A4; margin: 15mm 13mm; }
 `;
 
-/** 每日長條：SVG 畫，列印不靠背景圖形也有色 */
+/**
+ * 每日長條：SVG 畫，列印不靠背景圖形也有色。
+ * 文字不放在 SVG 裡：preserveAspectRatio="none" 會把字拉歪、基線還會被 viewBox 裁掉，
+ * 改成下面一排 HTML 標籤，列印時比例正常。
+ */
 function barsSvg(rows: { label: string; amount: number; color?: string }[], base: string): string {
   const max = Math.max(1, ...rows.map((r) => r.amount));
   const w = 100 / Math.max(1, rows.length);
-  const parts = rows.map((r, i) => {
-    const h = Math.max(1, (r.amount / max) * 70);
-    const x = i * w;
-    return (
-      `<rect x="${x.toFixed(2)}%" y="${(74 - h).toFixed(1)}" width="${(w * 0.72).toFixed(2)}%" height="${h.toFixed(1)}" rx="1.5" fill="${esc(r.color ?? '#0f766e')}"><title>${esc(r.label)}: ${esc(formatAmount(r.amount, base))}</title></rect>` +
-      `<text x="${(x + w * 0.36).toFixed(2)}%" y="82" font-size="5" text-anchor="middle" fill="#5b6674">${esc(r.label)}</text>`
-    );
-  });
-  return `<svg viewBox="0 0 100 86" preserveAspectRatio="none" style="width:100%;height:96px" role="img">${parts.join('')}</svg>`;
+  const bars = rows
+    .map((r, i) => {
+      const h = Math.max(1, (r.amount / max) * 78);
+      const x = i * w;
+      return `<rect x="${(x + w * 0.14).toFixed(2)}" y="${(86 - h).toFixed(1)}" width="${(w * 0.72).toFixed(2)}" height="${h.toFixed(1)}" rx="1.5" fill="${esc(r.color ?? '#0f766e')}"><title>${esc(r.label)}: ${esc(formatAmount(r.amount, base))}</title></rect>`;
+    })
+    .join('');
+  const labels = rows.map((r) => `<span>${esc(r.label)}</span>`).join('');
+  return `<svg viewBox="0 0 100 86" preserveAspectRatio="none" style="width:100%;height:90px" role="img">${bars}</svg><div class="bars-labels">${labels}</div>`;
 }
 
 /** 分類占比環：stroke-dasharray 疊段，比 conic-gradient 可靠 */
@@ -173,8 +214,10 @@ function ringSvg(segs: { label: string; amount: number; color: string }[], base:
   return `<div class="row" style="align-items:center"><svg viewBox="0 0 42 42" style="width:112px;height:112px;flex:0 0 112px"><circle r="${R}" cx="21" cy="21" fill="none" stroke="#eef1f5" stroke-width="8"/>${circles}<text x="21" y="20.4" font-size="4.4" text-anchor="middle" fill="#5b6674">${esc(base)}</text><text x="21" y="25.4" font-size="5.4" font-weight="700" text-anchor="middle">${esc(formatAmount(total, base))}</text></svg><div class="legend" style="flex-direction:column;gap:4px">${legend}</div></div>`;
 }
 
-function kindLabel(kind: DayItem['kind']): string {
-  return tRaw(`cat.${kind}`);
+function kindLabel(kind: DayItem['kind'], itemCategories: Category[] = []): string {
+  // 自訂類型（例如「購物」「自駕」）的 kind 存的是分類 key；名字以資料庫那列為準
+  const c = itemCategories.find((row) => row.kind === 'item' && (row.key === kind || row.id === kind));
+  return c ? categoryLabel(c) : builtinKindLabel('item', kind);
 }
 
 function itemsByDay(items: DayItem[]): Map<string, DayItem[]> {
@@ -214,7 +257,7 @@ function itinerarySection(input: PrintInput): string {
           '<div class="item"><div class="top">' +
           (when ? `<span class="when">${esc(when)}</span>` : '') +
           `<span class="ttl">${esc(item.title)}</span>` +
-          `<span class="kind">${esc(kindLabel(item.kind))}</span>` +
+          `<span class="kind">${esc(kindLabel(item.kind, input.itemCategories))}</span>` +
           (linked.length
             ? `<span class="tiny">${esc(t('item.linkedBadge', { n: linked.length, amt: formatAmount(amount, trip.baseCurrency) }))}</span>`
             : '') +
@@ -244,6 +287,82 @@ function itinerarySection(input: PrintInput): string {
 
   if (!blocks.length) return `<p class="tiny">${esc(t('print.emptySection'))}</p>`;
   return blocks.join('');
+}
+
+/**
+ * 清單也有了自己的區塊：分組照使用者排的順序（未分組最後），
+ * 完成狀態用 ☑／☐ 與刪除線表示——勾選框在紙上本來就只是給眼睛看的。
+ * 進度條走 inline SVG，不勾「背景圖形」也印得出來。
+ */
+function checklistSection(input: PrintInput): string {
+  const rows = input.checkItems ?? [];
+  if (!rows.length) return `<p class="tiny">${esc(t('print.emptySection'))}</p>`;
+  const done = rows.filter((row) => row.done).length;
+  const pct = Math.round((done / rows.length) * 100);
+  const progress = t('checklist.progress', { done, total: rows.length });
+  const groups = groupCheckItems(rows);
+  const showHeadings = groups.some((group) => group.name !== null);
+  const blocks = groups
+    .map((group) => {
+      const head = showHeadings
+        ? `<h3>${esc(group.name ?? t('checklist.ungrouped'))}</h3>`
+        : '';
+      const list = group.items
+        .map(
+          (item) =>
+            `<li${item.done ? ' class="is-done"' : ''}><span class="tick" aria-hidden="true">${item.done ? '☑' : '☐'}</span><span class="txt">${esc(item.text)}</span></li>`,
+        )
+        .join('');
+      return `${head}<ul class="check-print">${list}</ul>`;
+    })
+    .join('');
+  return (
+    '<div class="check-meta">' +
+    `<span class="tiny">${esc(progress)}</span>` +
+    `<svg class="check-bar" viewBox="0 0 100 4" preserveAspectRatio="none" role="img" aria-label="${esc(progress)}">` +
+    `<rect width="100" height="4" rx="2" fill="#e3e7ec"/><rect width="${pct}" height="4" rx="2" fill="#0f766e"/>` +
+    '</svg></div>' +
+    blocks
+  );
+}
+
+/**
+ * 門票：圖片票以縮圖排進文件（QR code 要掃得到，所以用 object-fit: contain 不裁切），
+ * PDF 票只列檔名與大小——列印 HTML 嵌不了另一份 PDF，本體留在 app 的門票分頁。
+ */
+function ticketsSection(input: PrintInput): string {
+  const rows = input.tickets ?? [];
+  if (!rows.length) return `<p class="tiny">${esc(t('print.emptySection'))}</p>`;
+  const groups = groupTickets(rows);
+  const showHeadings = groups.some((group) => group.name !== null);
+  const blocks = groups
+    .map((group) => {
+      const head = showHeadings
+        ? `<h3>${esc(group.name ?? t('ticket.ungrouped'))}</h3>`
+        : '';
+      const cards = group.tickets
+        .map((ticket) => {
+          const kind = ticket.kind === 'image' ? t('ticket.image') : t('ticket.pdf');
+          if (ticket.dataUrl) {
+            return (
+              '<figure class="ticket-shot">' +
+              `<img src="${esc(ticket.dataUrl)}" alt="${esc(ticket.name)}" loading="eager">` +
+              `<figcaption><b>${esc(ticket.name)}</b><div class="tiny">${esc(kind)} · ${esc(humanSize(ticket.size))}</div></figcaption>` +
+              '</figure>'
+            );
+          }
+          return (
+            '<div class="ticket-row">' +
+            `<span class="ticket-kind">${esc(kind)}</span><b>${esc(ticket.name)}</b>` +
+            `<span class="tiny">${esc(humanSize(ticket.size))}</span>` +
+            '</div>'
+          );
+        })
+        .join('');
+      return `${head}<div class="ticket-grid">${cards}</div>`;
+    })
+    .join('');
+  return blocks + `<p class="tiny">${esc(t('print.ticketsNote'))}</p>`;
 }
 
 function expensesSection(input: PrintInput): string {
@@ -365,7 +484,10 @@ function photosSection(input: PrintInput): string {
 }
 
 function cover(input: PrintInput): string {
-  const { trip, summary, items, expenses } = input;
+  const { trip, summary, items, expenses, sections } = input;
+  // 封面只放「文件裡真的看得到」的統計：關掉的區塊不在封面吊人胃口
+  const checkItems = sections.checklist ? input.checkItems ?? [] : [];
+  const tickets = sections.tickets ? input.tickets ?? [] : [];
   const days = dayIndexOf(trip, trip.endDate);
   const companionText = trip.companions?.length
     ? `<div class="tiny">${esc(t('print.cover.companions', { names: trip.companions.join('、') }))}</div>`
@@ -374,6 +496,12 @@ function cover(input: PrintInput): string {
     '<div class="metrics">' +
     `<div class="metric"><div class="k">${esc(t('detail.itemsTile'))}</div><div class="v">${items.length}</div></div>` +
     `<div class="metric"><div class="k">${esc(t('detail.expensesTile'))}</div><div class="v">${expenses.length}</div></div>` +
+    (checkItems.length
+      ? `<div class="metric"><div class="k">${esc(t('detail.checklistTile'))}</div><div class="v">${checkItems.filter((row) => row.done).length}/${checkItems.length}</div></div>`
+      : '') +
+    (tickets.length
+      ? `<div class="metric"><div class="k">${esc(t('detail.ticketsTile'))}</div><div class="v">${tickets.length}</div></div>`
+      : '') +
     `<div class="metric"><div class="k">${esc(t('print.cover.spent'))}</div><div class="v">${esc(formatAmount(summary.totalBase, trip.baseCurrency))}</div></div>` +
     (summary.budget
       ? `<div class="metric"><div class="k">${esc(t('print.cover.budget'))}</div><div class="v">${esc(formatAmount(summary.budget, trip.baseCurrency))}</div></div>`
@@ -400,6 +528,8 @@ export function buildPrintHtml(input: PrintInput): string {
   };
   section(t('print.mapTitle'), 'map', mapSection(input));
   section(t('tab.plan'), 'itinerary', itinerarySection(input));
+  section(t('tab.checklist'), 'checklist', checklistSection(input));
+  section(t('tab.tickets'), 'tickets', ticketsSection(input));
   section(t('tab.money'), 'expenses', expensesSection(input));
   section(t('tab.stats'), 'stats', statsSection(input));
   section(t('photo.title'), 'photos', photosSection(input));

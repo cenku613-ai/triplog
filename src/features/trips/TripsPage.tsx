@@ -8,6 +8,7 @@ import { Empty } from '../../components/Controls';
 import { TripEditor } from './TripEditor';
 import { dayIndex, prettyDate, today } from '../../lib/dates';
 import { useI18n } from '../../i18n';
+import { useSharedInvites } from '../share/useSharedInvites';
 
 export function TripsPage() {
   const nav = useNavigate();
@@ -25,6 +26,7 @@ export function TripsPage() {
   };
 
   const trips = useLive<Trip[]>(() => db.trips.toArray(), [], []);
+  const shared = useSharedInvites();
   const expenses = useLive<Expense[]>(() => db.expenses.toArray(), [], []);
   const itemCounts = useLive<Record<string, number>>(
     async () => {
@@ -94,6 +96,8 @@ export function TripsPage() {
           {t('trips.new')}
         </button>
       </div>
+
+      {shared.enabled ? <SharedInviteStrip state={shared} /> : null}
 
       {trips.length > 0 ? (
         <div className="row wrap" style={{ marginBottom: 'var(--sp-4)', gap: 'var(--sp-3)' }}>
@@ -195,4 +199,65 @@ function diff(from: string, to: string): number {
   const a = new Date(`${from}T00:00:00Z`).getTime();
   const b = new Date(`${to}T00:00:00Z`).getTime();
   return Math.max(0, Math.round((a - b) / 86_400_000));
+}
+
+/**
+ * 首頁也要看得到「別人邀我一起記的」那一趟。
+ *
+ * 這些旅行刻意不進本機 IndexedDB（同一趟在兩個人手上各一份，之後同步會互相覆寫），
+ * 所以不能併進下面的 trips 清單；它們是另一種入口，點進去讀的是邀請人帳本裡的即時版本。
+ */
+function SharedInviteStrip({ state }: { state: ReturnType<typeof useSharedInvites> }) {
+  const { t } = useI18n();
+  const rows = state.rows;
+  // 沒有共筆、也沒出錯時整段不出現，首頁才不會多一塊空白
+  if (rows && rows.length === 0 && !state.error) return null;
+
+  return (
+    <section className="shared-invites-block" aria-label={t('home.sharedTitle')}>
+      <div className="row-between wrap" style={{ gap: 'var(--sp-3)', marginBottom: 'var(--sp-3)' }}>
+        <div>
+          <h2 style={{ margin: 0, fontSize: 20 }}>{t('home.sharedTitle')}</h2>
+          <p className="tiny" style={{ margin: '4px 0 0' }}>{t('home.sharedIntro')}</p>
+        </div>
+        <Link className="btn btn-sm" to="/shared">
+          {t('home.sharedAll')}
+        </Link>
+      </div>
+
+      {state.error ? (
+        <p className="tiny" role="alert" style={{ margin: '0 0 var(--sp-2)' }}>
+          {t('home.sharedError', { msg: state.error })}{' '}
+          <button className="btn btn-sm" type="button" onClick={() => void state.reload()}>
+            {t('share.refresh')}
+          </button>
+        </p>
+      ) : null}
+
+      {rows === null ? (
+        <p className="tiny">{t('share.sending')}</p>
+      ) : (
+        <div className="shared-invites">
+          {rows.map((row) => (
+            <Link
+              key={row.id}
+              to={`/shared/${encodeURIComponent(row.tripId)}`}
+              className="shared-invite"
+            >
+              <span className="shared-invite-name">{row.tripName || row.tripId}</span>
+              <span className="badge">{row.role === 'read' ? t('invite.readonlyTag') : t('invite.roleWrite')}</span>
+              <span className="tiny shared-invite-meta">
+                {row.ownerName ? t('invite.byOwner', { name: row.ownerName }) : t('invite.yourInvite')}
+              </span>
+              <span className="shared-invite-open" aria-hidden="true">→</span>
+            </Link>
+          ))}
+        </div>
+      )}
+
+      {state.stale && rows && rows.length ? (
+        <p className="tiny" style={{ marginTop: 'var(--sp-2)' }}>{t('home.sharedStale')}</p>
+      ) : null}
+    </section>
+  );
 }

@@ -296,6 +296,63 @@ button.chip[aria-pressed='true'] {
   font-variant-numeric: tabular-nums;
 }
 
+/* ---------- shared with me（首頁的共筆入口） ---------- */
+.shared-invites-block {
+  padding: var(--sp-4);
+  margin-bottom: var(--sp-5);
+  border: 1px solid color-mix(in srgb, var(--brand) 30%, var(--line));
+  border-radius: var(--radius-l);
+  background: color-mix(in srgb, var(--brand) 4%, var(--surface));
+}
+
+.shared-invites {
+  display: grid;
+  gap: var(--sp-2);
+}
+
+.shared-invite {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-areas:
+    'name badge arrow'
+    'meta meta arrow';
+  align-items: center;
+  gap: 2px var(--sp-3);
+  padding: var(--sp-3) var(--sp-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-m);
+  background: var(--surface);
+  color: inherit;
+  box-shadow: var(--shadow-1);
+}
+
+.shared-invite:hover {
+  border-color: color-mix(in srgb, var(--brand) 45%, var(--line));
+}
+
+.shared-invite-name {
+  grid-area: name;
+  overflow: hidden;
+  font-weight: 800;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.shared-invite .badge {
+  grid-area: badge;
+}
+
+.shared-invite-meta {
+  grid-area: meta;
+  color: var(--text-2);
+}
+
+.shared-invite-open {
+  grid-area: arrow;
+  color: var(--text-3);
+  font-weight: 700;
+}
+
 /* ---------- timeline ---------- */
 .day-group {
   margin-bottom: var(--sp-5);

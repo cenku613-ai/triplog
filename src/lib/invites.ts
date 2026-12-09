@@ -10,7 +10,7 @@
  * 之後各寫各的、同步時會交叉覆寫，誰也說不清哪一份是新的。真要看自己的行程，
  * 請邀請人把這一趟同步給你（走原本那條 sync），共筆只負責「當場補一筆」。
  */
-import type { Category, DayItem, Expense, Trip } from '../db/types';
+import type { Category, ChecklistItem, DayItem, Expense, Trip } from '../db/types';
 import type { Key } from '../i18n';
 import type { SyncConfig } from './sync';
 
@@ -146,19 +146,58 @@ export function leaveInvite(cfg: SyncConfig, tripId: string): Promise<{ changed:
 
 /**
  * 那一趟在受邀者眼裡的樣子。形狀與分享頁相同（同一套表單才不用寫兩遍），
- * 但它是自己一型：伺服器的共筆回應裡沒有 `head`，也沒有連結的 label／期限。
+ * 但它是自己一型：伺服器的共筆回應裡沒有連結的 label／期限，也多了門票。
+ *
+ * 門票只帶 metadata；bytes 另外用 fetchSharedTicketFiles() 拿。
+ * 匿名分享連結刻意沒有這一段（/api/share 仍不給門票）。
  */
+export type SharedTicket = {
+  id: string;
+  tripId: string;
+  name: string;
+  mime: string;
+  kind: 'image' | 'pdf';
+  size: number;
+  group?: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type SharedTicketFile = {
+  id: string;
+  mime: string;
+  size: number;
+  /** data:<mime>;base64,... */
+  data: string;
+};
+
+export type SharedTicketFiles = {
+  ok: true;
+  tickets: SharedTicketFile[];
+  /** metadata 有這張票，但邀請人的檔案還沒同步上伺服器 */
+  pending: string[];
+  /** 這份基準根本沒有這張票（已刪除，或根本不是這一趟的） */
+  missing: string[];
+};
+
 export type SharedTripView = {
   ok: true;
   scope: 'grant';
   grant: { role: InviteRole; tripId: string };
+  /** 邀請人的顯示名稱；舊伺服器可能沒有這一欄 */
+  ownerName?: string | null;
   trip: Trip;
   items: DayItem[];
   expenses: Expense[];
+  checkItems: ChecklistItem[];
   categories: Category[];
+  /** 只有身分邀請才會有；匿名分享連結沒有門票 */
+  tickets: SharedTicket[];
   totals: {
     items: number;
     expenses: number;
+    checkItems: number;
+    checkItemsDone: number;
     baseAmount: number;
     byCurrency: Record<string, { amount: number; count: number; baseAmount: number }>;
     lastWrite: string;
@@ -167,6 +206,20 @@ export type SharedTripView = {
 
 export function fetchSharedTrip(cfg: SyncConfig, tripId: string): Promise<SharedTripView> {
   return call<SharedTripView>(cfg, `/api/trips/${encodeURIComponent(tripId)}/shared`);
+}
+
+/**
+ * 共筆的門票檔案。走的是「這一趟」的授權路徑，不是自己帳號的 /api/tickets/get，
+ * 所以唯讀邀請也拿得到；伺服器會先把 id 收斂到這一趟的 metadata，再讀邀請人的檔案。
+ */
+export function fetchSharedTicketFiles(
+  cfg: SyncConfig,
+  tripId: string,
+  ticketIds: string[],
+): Promise<SharedTicketFiles> {
+  return call<SharedTicketFiles>(cfg, `/api/trips/${encodeURIComponent(tripId)}/shared/tickets`, {
+    body: { ticketIds },
+  });
 }
 
 const newId = (prefix: string): string =>

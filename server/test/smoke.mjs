@@ -1637,6 +1637,8 @@ await check('登入限流：打爆就 429，而且發不出 token，已登入的
 sessionB = (await login({ sub: '998877665544332211009', email: 'bo@example.com', name: 'Bo' })).token;
 
 let inviteBo = null;
+/** 共筆門票那幾條檢查共用同一份 bytes；先上傳一次，才比得出拿回來的是不是同一份 */
+let sharedTicketData = '';
 
 await check('邀請記的是信箱：雙方都列得到，而且這條路上不需要任何連結', async () => {
   const r = await A2('/api/invites', { method: 'POST', token: sessionA, body: { tripId: 'trip_a', email: 'Bo@Example.com' } });
@@ -1729,6 +1731,56 @@ await check('唯讀邀請看得到、記不下去；撤銷之後連看都不給�
   assert.equal(again.json.changed, false, '撤過再一次不算錯，但要講清楚這次沒變動');
   const steal = await A2('/api/invites/revoke', { method: 'POST', token: sessionB, body: { id: inviteBo.id } });
   assert.equal(steal.status, 404, `不是自己發的邀請不能撤，也不能讓人家探測到它存在：${steal.text}`);
+});
+
+await check('共筆讀取帶門票 metadata，檔案另外用受邀者的身分拿，且只限這一趟', async () => {
+  sharedTicketData = 'data:application/pdf;base64,' + Buffer.from('%PDF-1.4 shared').toString('base64');
+  const put = await A2('/api/tickets/put', { method: 'POST', token: sessionA, body: { id: 'ticket_a1', data: sharedTicketData } });
+  assert.equal(put.status, 200, put.text);
+
+  // 另一趟也放一張票的 metadata：應不該因為猜中／知道 id 就讓受邀者拿到
+  const extra = await A2('/api/sync', {
+    method: 'POST',
+    token: sessionA,
+    body: { trips: [], tickets: [{ id: 'ticket_b1', tripId: 'trip_b', name: 'Other.pdf', mime: 'application/pdf', kind: 'pdf', size: 4, createdAt: iso(40), updatedAt: iso(40) }] },
+  });
+  assert.equal(extra.status, 200, extra.text);
+
+  const seen = await A2('/api/trips/trip_a/shared', { token: sessionB });
+  assert.equal(seen.status, 200, seen.text);
+  assert.deepEqual(seen.json.tickets.map((x) => x.id), ['ticket_a1'], `共筆要帶這一趟的門票 metadata：${seen.text}`);
+  assert.equal(seen.json.tickets[0].data, undefined, 'metadata 不帶檔案本體');
+
+  const files = await A2('/api/trips/trip_a/shared/tickets', {
+    method: 'POST',
+    token: sessionB,
+    body: { ticketIds: ['ticket_a1', 'ticket_b1', 'ticket_nope'] },
+  });
+  assert.equal(files.status, 200, files.text);
+  assert.deepEqual(files.json.tickets.map((x) => x.id), ['ticket_a1']);
+  assert.equal(files.json.tickets[0].data, sharedTicketData, '拿回來的 bytes 要跟擁有者上傳的同一份');
+  assert.deepEqual(files.json.pending, []);
+  assert.deepEqual(files.json.missing, ['ticket_b1', 'ticket_nope'], '別趟的票與不存在的票都只能說 missing，不能吐檔案');
+});
+
+await check('唯讀邀請也拿得到門票；但直接打 tickets/get 只會查到自己那份帳本', async () => {
+  const c = await login({ sub: '445566778899001122334', email: 'carol@example.com', name: 'Carol' });
+  const invite = await A2('/api/invites', { method: 'POST', token: sessionA, body: { tripId: 'trip_a', email: 'carol@example.com', role: 'read' } });
+  assert.equal(invite.status, 200, invite.text);
+  const peek = await A2('/api/trips/trip_a/shared', { token: c.token });
+  assert.equal(peek.status, 200, peek.text);
+  assert.deepEqual(peek.json.tickets.map((x) => x.id), ['ticket_a1'], '唯讀也要看得到有哪些票');
+  const files = await A2('/api/trips/trip_a/shared/tickets', { method: 'POST', token: c.token, body: { ticketIds: ['ticket_a1'] } });
+  assert.equal(files.status, 200, files.text);
+  assert.equal(files.json.tickets[0].data, sharedTicketData);
+  // /api/tickets/get 用的是呼叫者自己的 uid：卡蘿的帳本沒有安娜的檔案
+  const own = await A2('/api/tickets/get', { method: 'POST', token: c.token, body: { ticketIds: ['ticket_a1'] } });
+  assert.deepEqual(own.json.tickets, []);
+  assert.deepEqual(own.json.missing, ['ticket_a1']);
+  const revoke = await A2('/api/invites/revoke', { method: 'POST', token: sessionA, body: { id: invite.json.invite.id } });
+  assert.equal(revoke.json.changed, true);
+  const after = await A2('/api/trips/trip_a/shared/tickets', { method: 'POST', token: c.token, body: { ticketIds: ['ticket_a1'] } });
+  assert.equal(after.status, 403, `撤銷後門票也要立刻拿不到：${after.text}`);
 });
 
 await check('受邀者能自己退出，而退出只砍邀請、不動邀請人的資料', async () => {

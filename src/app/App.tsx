@@ -190,6 +190,15 @@ function Shell() {
               </Suspense>
             }
           />
+          {/* 邀請送出去時給的著陸網址是 /#/shared/<tripId>：沒有這條路由，受邀者一按就只看到 404 */}
+          <Route
+            path="/shared/:tripId"
+            element={
+              <Suspense fallback={<div className='page' />}>
+                <SharedTripsPage />
+              </Suspense>
+            }
+          />
           <Route
             path="/quick-expense"
             element={<TripsLaunch onReady={() => setQuick(true)} />}

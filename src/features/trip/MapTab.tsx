@@ -16,10 +16,13 @@ export function MapTab({
   trip,
   items,
   onOpen,
+  readOnly = false,
 }: {
   trip: Trip;
   items: DayItem[];
   onOpen: (item: DayItem) => void;
+  /** 共筆檢視：地圖可以看、可以導航，但不在這裡開編輯器 */
+  readOnly?: boolean;
 }) {
   const { t, lang } = useI18n();
   const host = useRef<HTMLDivElement>(null);
@@ -108,7 +111,7 @@ export function MapTab({
         title={t('map.empty')}
         body={t('map.emptyBody')}
         action={
-          items.length ? (
+          !readOnly && items.length ? (
             <button className="btn btn-primary" onClick={() => onOpen(items[0])}>
               {t('detail.addItem')}
             </button>
@@ -146,15 +149,17 @@ export function MapTab({
                     {p.item.title}
                   </button>
                   <NavigationLink lat={p.lat} lng={p.lng} title={p.item.title} compact />
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    title={t('map.openItem')}
-                    aria-label={t('map.openItem')}
-                    onClick={() => onOpen(p.item)}
-                  >
-                    ✎
-                  </button>
+                  {readOnly ? null : (
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title={t('map.openItem')}
+                      aria-label={t('map.openItem')}
+                      onClick={() => onOpen(p.item)}
+                    >
+                      ✎
+                    </button>
+                  )}
                 </div>
               ))}
             </div>
