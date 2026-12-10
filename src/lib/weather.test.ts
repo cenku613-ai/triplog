@@ -104,7 +104,31 @@ describe('行程天氣計畫', () => {
     expect(plan.window).toEqual({ start: '2026-11-24', end: '2026-11-26' });
     expect(plan.days.map((day) => day.locations.length)).toEqual([1, 1, 0]);
     expect(plan.days[0].locations[0]).toMatchObject({ key: '34.9949,135.7850', name: '清水寺' });
+    // d（11/26 無座標）與 f（11/25 座標不合法）仍要露臉，讓使用者知道這天有查不到天氣的地點
+    expect(plan.days[2].missing).toEqual([{ itemId: 'd', name: '京都' }]);
+    expect(plan.days[1].missing).toEqual([{ itemId: 'f', name: '京都' }]);
+    // e 的日期不在旅行範圍內，整天忽略
+    expect(plan.days.flatMap((day) => day.missing.map((m) => m.itemId))).not.toContain('e');
     expect(plan.activeLocations).toHaveLength(2);
+  });
+
+  it('有地名沒座標的行程項列入 missing：同名只算一次，沒有名字的不吵人', () => {
+    const plan = buildWeatherPlan(
+      trip,
+      [
+        item({ id: 'a', location: '名古屋城', lat: null, lng: null }),
+        item({ id: 'b', location: '名古屋城', lat: null, lng: null, order: 20 }),
+        item({ id: 'c', location: '  ', lat: null, lng: null, order: 30 }),
+        item({ id: 'd', location: '大須觀音', lat: null, lng: null, order: 40 }),
+      ],
+      '2026-11-25',
+    );
+    expect(plan.days[0].missing).toEqual([
+      { itemId: 'a', name: '名古屋城' },
+      { itemId: 'd', name: '大須觀音' },
+    ]);
+    expect(plan.locations).toEqual([]);
+    expect(plan.activeLocations).toEqual([]);
   });
 
   it('沒有座標時仍保留每天，但不會產生請求地點', () => {

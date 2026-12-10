@@ -6,6 +6,7 @@ import { useI18n, type Key } from '../../i18n';
 import {
   buildWeatherPlan,
   loadWeather,
+  type MissingPlace,
   type WeatherErrorKind,
   type WeatherLocation,
   type WeatherLocationState,
@@ -15,11 +16,14 @@ export function WeatherTab({
   trip,
   items,
   onAddLocation,
+  onEditItem,
 }: {
   trip: Trip;
   items: DayItem[];
   /** 共筆檢視沒有「加地點」這條路：不傳就只顯示天氣，不出現按了也沒用的按鈕 */
   onAddLocation?: () => void;
+  /** 有地點名稱但缺座標的行程項，給一個直接去補座標的入口 */
+  onEditItem?: (itemId: string) => void;
 }) {
   const { t, locale } = useI18n();
   const plan = useMemo(() => buildWeatherPlan(trip, items), [trip, items]);
@@ -45,6 +49,8 @@ export function WeatherTab({
     return () => controller.abort();
   }, [plan, reload]);
 
+  // 有名字沒座標的行程項也算「有地點」：這天要顯示卡片提示去補座標，而不是整塊空掉
+  const hasAnyPlace = plan.days.some((day) => day.locations.length > 0 || day.missing.length > 0);
   const loading = plan.activeLocations.some((p) => !results[p.key]);
   const updatedAt = Object.values(results).find(
     (state): state is Extract<WeatherLocationState, { status: 'ready' | 'stale' }> => state.status === 'ready' || state.status === 'stale',
@@ -71,7 +77,7 @@ export function WeatherTab({
         </div>
       </div>
 
-      {!plan.locations.length ? (
+      {!hasAnyPlace ? (
         <Empty
           icon="☁"
           title={t('weather.noLocations')}
@@ -97,9 +103,9 @@ export function WeatherTab({
                   </h3>
                   <span className="tiny">{day.date < today() ? t('weather.past') : t('weather.forecast')}</span>
                 </div>
-                <span className="badge">{t('weather.locationCount', { n: day.locations.length })}</span>
+                <span className="badge">{t('weather.locationCount', { n: day.locations.length + day.missing.length })}</span>
               </div>
-              {!day.locations.length ? (
+              {!day.locations.length && !day.missing.length ? (
                 <p className="tiny weather-day-empty">{t('weather.dayNoLocation')}</p>
               ) : (
                 <div className="weather-locations">
@@ -111,6 +117,9 @@ export function WeatherTab({
                       state={results[location.key] ?? { status: 'loading' }}
                       available={day.date >= plan.window!.start && day.date <= plan.window!.end}
                     />
+                  ))}
+                  {day.missing.map((place) => (
+                    <MissingLocation key={`missing:${place.name}`} place={place} onEditItem={onEditItem} />
                   ))}
                 </div>
               )}
@@ -203,7 +212,24 @@ function LocationWeather({
         <span>{t('weather.precipitation', { n: number(day.precipitation, locale) })}</span>
         <span>{t('weather.wind', { n: number(day.windMax, locale) })}</span>
       </div>
-      <div className="tiny weather-zone">{state.forecast.timezone.replaceAll('_', ' ')}</div>
+      <div className="tiny weather-zone">
+        {location.lat.toFixed(4)}, {location.lng.toFixed(4)} · {state.forecast.timezone.replaceAll('_', ' ')}
+      </div>
+    </article>
+  );
+}
+
+function MissingLocation({ place, onEditItem }: { place: MissingPlace; onEditItem?: (itemId: string) => void }) {
+  const { t } = useI18n();
+  return (
+    <article className="weather-location is-missing" data-item-id={place.itemId}>
+      <h4>{place.name}</h4>
+      <p className="tiny">{t('weather.needCoords')}</p>
+      {onEditItem ? (
+        <button className="btn btn-sm" onClick={() => onEditItem(place.itemId)}>
+          {t('weather.setCoords')}
+        </button>
+      ) : null}
     </article>
   );
 }

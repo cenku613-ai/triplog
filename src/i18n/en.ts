@@ -189,6 +189,8 @@ export const en: Dict = {
   'weather.forecast': 'Daily forecast',
   'weather.locationCount': '{n?location|locations}',
   'weather.dayNoLocation': 'No itinerary items with coordinates on this day.',
+  'weather.needCoords': 'No coordinates set, so this stop has no weather.',
+  'weather.setCoords': 'Set location',
   'weather.unavailable': 'Outside the available range',
   'weather.noData': 'No weather data for this day',
   'weather.cached': 'Cached · {time}',
@@ -250,6 +252,7 @@ export const en: Dict = {
   'item.useResult': 'Use this place',
   'item.coordsSet': 'Coordinates set to {coords}',
   'item.coordsClear': 'Clear coordinates',
+  'item.coordsStale': 'The name was edited by hand, but the coordinates still point at the previously picked spot. Weather follows the coordinates — search again or pick a new spot on the map.',
   'item.attribution': 'Place data © OpenStreetMap contributors',
 
   /* -------------------------------------------------------------- photos */

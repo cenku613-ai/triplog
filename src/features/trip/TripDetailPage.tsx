@@ -204,7 +204,15 @@ export function TripDetailPage() {
           ) : null}
           {tab === 'weather' ? (
             <Suspense fallback={<div className="tiny">{t('weather.loading')}</div>}>
-              <WeatherTab trip={trip} items={items} onAddLocation={() => openItem({ item: items[0] })} />
+              <WeatherTab
+                trip={trip}
+                items={items}
+                onAddLocation={() => openItem()}
+                onEditItem={(itemId) => {
+                  const target = items.find((x) => x.id === itemId);
+                  if (target) openItem({ item: target });
+                }}
+              />
             </Suspense>
           ) : null}
           {tab === 'checklist' ? <ChecklistTab tripId={trip.id} items={checkItems} /> : null}

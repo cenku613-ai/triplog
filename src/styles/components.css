@@ -1575,11 +1575,16 @@ kbd {
   border-color: color-mix(in srgb, var(--danger) 30%, var(--line));
 }
 
-.weather-location.is-unavailable {
+.weather-location.is-unavailable,
+.weather-location.is-missing {
   display: grid;
   align-content: center;
   gap: 6px;
   border-style: dashed;
+}
+
+.weather-location.is-missing {
+  background: transparent;
 }
 
 .weather-main {

@@ -45,8 +45,14 @@ export interface WeatherForecast {
   fetchedAt: number;
 }
 
+/** 有地點名稱卻沒有座標的行程項：天氣查不到，但必須讓使用者看見它，不能默默消失 */
+export interface MissingPlace {
+  itemId: string;
+  name: string;
+}
+
 export interface WeatherPlan {
-  days: Array<{ date: ISODate; locations: WeatherLocation[] }>;
+  days: Array<{ date: ISODate; locations: WeatherLocation[]; missing: MissingPlace[] }>;
   locations: WeatherLocation[];
   activeLocations: WeatherLocation[];
   window: { start: ISODate; end: ISODate } | null;
@@ -102,13 +108,19 @@ export function buildWeatherPlan(trip: Trip, items: DayItem[], current = utcToda
 
   const days = dates.map((date) => {
     const keys = new Set<string>();
+    const missing = new Map<string, MissingPlace>();
     for (const item of rows) {
-      if (item.date !== date || !isValidLatLng(item.lat, item.lng)) continue;
+      if (item.date !== date) continue;
+      if (!isValidLatLng(item.lat, item.lng)) {
+        const name = item.location?.trim();
+        if (name && !missing.has(name)) missing.set(name, { itemId: item.id, name });
+        continue;
+      }
       const lat = Math.round((item.lat as number) * 10_000) / 10_000;
       const lng = Math.round((item.lng as number) * 10_000) / 10_000;
       keys.add(`${lat.toFixed(4)},${lng.toFixed(4)}`);
     }
-    return { date, locations: [...keys].map((key) => locations.get(key)!) };
+    return { date, locations: [...keys].map((key) => locations.get(key)!), missing: [...missing.values()] };
   });
 
   const activeKeys = new Set(

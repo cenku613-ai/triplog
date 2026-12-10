@@ -183,6 +183,8 @@ export const zh = {
   'weather.forecast': '每日預報',
   'weather.locationCount': '{n?個地點|個地點}',
   'weather.dayNoLocation': '這天沒有帶座標的行程項。',
+  'weather.needCoords': '尚未設定座標，查不到這裡的天氣。',
+  'weather.setCoords': '設定位置',
   'weather.unavailable': '超出可查詢範圍',
   'weather.noData': '這天沒有天氣資料',
   'weather.cached': '快取 · {time}',
@@ -244,6 +246,7 @@ export const zh = {
   'item.useResult': '用這個地點',
   'item.coordsSet': '已帶入座標 {coords}',
   'item.coordsClear': '清除座標',
+  'item.coordsStale': '手動改過名稱；座標仍是先前選的位置。天氣會依座標查詢，要換地方請重新搜尋或在地圖選點。',
   'item.attribution': '地點資料 © OpenStreetMap contributors',
 
   /* -------------------------------------------------------------- photos */

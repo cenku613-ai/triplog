@@ -49,6 +49,7 @@ export function DayItemEditor({ trip, item, defaultDate, onClose }: Props) {
   const [location, setLocation] = useState(item?.location ?? '');
   const [lat, setLat] = useState<number | null>(item?.lat ?? null);
   const [lng, setLng] = useState<number | null>(item?.lng ?? null);
+  const [nameEdited, setNameEdited] = useState(false);
   const [note, setNote] = useState(item?.note ?? '');
   const [saving, setSaving] = useState(false);
   const hasCoords = lat !== null && lng !== null;
@@ -240,7 +241,10 @@ export function DayItemEditor({ trip, item, defaultDate, onClose }: Props) {
           <Field label={t('item.location')}>
             <input
               value={location}
-              onChange={(e) => setLocation(e.target.value)}
+              onChange={(e) => {
+                setLocation(e.target.value);
+                setNameEdited(true);
+              }}
               placeholder={t('item.locationPlaceholder')}
               maxLength={60}
             />
@@ -254,12 +258,15 @@ export function DayItemEditor({ trip, item, defaultDate, onClose }: Props) {
                   onClick={() => {
                     setLat(null);
                     setLng(null);
+                    setNameEdited(false);
                   }}
                 >
                   {t('item.coordsClear')}
                 </button>
               </div>
             ) : null}
+            {/* 手動改名後座標還是舊選點：天氣依座標查，先講清楚免得查錯城市 */}
+            {hasCoords && nameEdited ? <p className="tiny">{t('item.coordsStale')}</p> : null}
           </Field>
 
           <Field label={t('item.placeSearch')} hint={t('item.placeSearchHint')}>
@@ -267,7 +274,9 @@ export function DayItemEditor({ trip, item, defaultDate, onClose }: Props) {
               onPick={(p) => {
                 setLat(p.lat);
                 setLng(p.lng);
-                setLocation((prev) => prev.trim() || p.name);
+                setNameEdited(false);
+                // 「用這個地點」就是採用它：名稱一律換成選到的地點，否則會留下舊地名配新座標
+                setLocation(p.name);
                 setTitle((prev) => prev.trim() || p.name);
               }}
             />
@@ -281,6 +290,7 @@ export function DayItemEditor({ trip, item, defaultDate, onClose }: Props) {
                 onPick={(la, ln, name) => {
                   setLat(la);
                   setLng(ln);
+                  setNameEdited(false);
                   if (name) {
                     setLocation((prev) => prev.trim() || name);
                     setTitle((prev) => prev.trim() || name);
